@@ -26,6 +26,7 @@ import {
   splitReportIntoParts,
   type BaseReport,
   type CsvInput,
+  type HandledSalesTotal,
   type ReportGroup,
   type ReportSettings,
   type RestockItem,
@@ -219,6 +220,7 @@ function ReportRow({ item }: { item: RestockItem }) {
       <span className="qty-sold">{formatQuantity(item.qtySold)}</span>
       <span className={`current-stock ${item.currentStock != null && item.currentStock < 0 ? 'negative-number' : ''}`}>
         {formatQuantity(item.currentStock)}
+        {item.originalStock !== undefined && <span className="original-stock"> ({formatQuantity(item.originalStock)})</span>}
       </span>
     </div>
   )
@@ -296,6 +298,7 @@ function App() {
   const [repeatEnabled, setRepeatEnabled] = useState(false)
   const [handledFiles, setHandledFiles] = useState<LoadedFile[]>([])
   const [handledHistory, setHandledHistory] = useState<HandledRun[]>([])
+  const salesAtInventoryByFile = useRef(new Map<string, HandledSalesTotal[]>())
   const [readingHandled, setReadingHandled] = useState(0)
   const [repeatStatus, setRepeatStatus] = useState('')
   const [repeatContext, setRepeatContext] = useState<RepeatReportContext | null>(null)
@@ -472,6 +475,8 @@ function App() {
     if (target !== 'handled' && repeatEnabled && handledFiles.length > 0) return
     const handled = handledHistory.at(-1)
     const handledTotals = repeatEnabled ? handled?.totals ?? [] : undefined
+    const inventory = inventoryFiles[0]
+    const inventorySalesTotals = repeatEnabled && handled ? salesAtInventoryByFile.current.get(inventory.id) : undefined
     const request = ++processingRequest.current
     processingInFlight.current = true
     processingTargetRef.current = target
@@ -485,6 +490,12 @@ function App() {
       processingWorker.current = null
       processingInFlight.current = false
       if (result.ok) {
+        if (result.report.repeat && !salesAtInventoryByFile.current.has(inventory.id)) {
+          // Opening stock predates the sales period. A fresh export during the period
+          // already reflects the current sales report paired with it.
+          if (!handled) salesAtInventoryByFile.current.set(inventory.id, [])
+          else if (target !== 'handled') salesAtInventoryByFile.current.set(inventory.id, result.report.repeat.latestTotals)
+        }
         if (target === 'handled') {
           saveHandledRun(inputs, result.report, 'upload')
           setHandledFiles([])
@@ -515,7 +526,7 @@ function App() {
       fallbackScheduled = true
       window.setTimeout(() => {
         if (request !== processingRequest.current) return
-        try { finish({ ok: true, report: buildBaseReport(inputs, inventoryFiles[0], handledTotals) }) }
+        try { finish({ ok: true, report: buildBaseReport(inputs, inventory, handledTotals, inventorySalesTotals) }) }
         catch (error) { finish({ ok: false, error: error instanceof Error ? error.message : 'The reports could not be processed.' }) }
       }, 25)
     }
@@ -531,7 +542,7 @@ function App() {
         processingWorker.current = null
         runFallback()
       }
-      worker.postMessage({ sales: inputs, inventory: inventoryFiles[0], ...(repeatEnabled ? { handledTotals } : {}) })
+      worker.postMessage({ sales: inputs, inventory, ...(repeatEnabled ? { handledTotals, inventorySalesTotals } : {}) })
     } catch {
       processingWorker.current?.terminate()
       processingWorker.current = null
@@ -564,6 +575,7 @@ function App() {
     setRepeatEnabled(false)
     setHandledFiles([])
     setHandledHistory([])
+    salesAtInventoryByFile.current.clear()
     setReadingHandled(0)
     setRepeatStatus('')
     setRepeatContext(null)
@@ -712,7 +724,9 @@ function App() {
             />
             <FileDropZone
               title="Current inventory"
-              description="One InventoryReport CSV file"
+              description={repeatEnabled
+                ? 'Start with inventory from before the first sales. Pair a fresh inventory export with sales through the same time.'
+                : 'One InventoryReport CSV file'}
               multiple={false}
               files={inventoryFiles}
               reading={readingInventory ? 1 : 0}
@@ -1050,7 +1064,7 @@ function App() {
       </main>
 
       <footer className="site-footer no-print">
-        <span>Updated: 11.14.2026</span>
+        <span>Updated: 11.28.2026</span>
         <span>As always, let me know if you have any issues or ideas with this -Derek</span>
       </footer>
     </div>

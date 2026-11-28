@@ -29,7 +29,7 @@ export function RepeatPrintSources({ context, salesFileNames, showGenerated = fa
   showGenerated?: boolean
 }) {
   return <div className="repeat-print-sources">
-    <p><strong>Run {context.runNumber} · Qty Sold shows additional sales.</strong></p>
+    <p><strong>Run {context.runNumber} · Qty Sold shows additional sales.</strong> Parentheses show the uploaded stock balance.</p>
     {showGenerated && <p><strong>Generated:</strong> {new Date(context.generatedAt).toLocaleString('en-US')}</p>}
     <p><strong>Latest sales:</strong> {salesFileNames.join(', ')}</p>
     <p><strong>Already handled:</strong> {context.handledFileNames.join(', ')}</p>

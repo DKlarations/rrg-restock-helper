@@ -126,13 +126,13 @@ class CapturedWorker {
   static instances: CapturedWorker[] = []
   onmessage: ((event: MessageEvent<ReportWorkerResult>) => void) | null = null
   onerror: ((event: ErrorEvent) => void) | null = null
-  request!: { sales: CsvInput[]; inventory: CsvInput; handledTotals?: HandledSalesTotal[] }
+  request!: { sales: CsvInput[]; inventory: CsvInput; handledTotals?: HandledSalesTotal[]; inventorySalesTotals?: HandledSalesTotal[] }
   postMessage = vi.fn((request: CapturedWorker['request']) => { this.request = request })
   terminate = vi.fn()
   constructor() { CapturedWorker.instances.push(this) }
   finish() {
-    const { sales, inventory, handledTotals } = this.request
-    this.onmessage?.({ data: { ok: true, report: buildBaseReport(sales, inventory, handledTotals) } } as MessageEvent<ReportWorkerResult>)
+    const { sales, inventory, handledTotals, inventorySalesTotals } = this.request
+    this.onmessage?.({ data: { ok: true, report: buildBaseReport(sales, inventory, handledTotals, inventorySalesTotals) } } as MessageEvent<ReportWorkerResult>)
   }
 }
 
@@ -174,20 +174,20 @@ describe('optional additional Soft restocks', () => {
     expect(quantities(container, 'Black sleeves').pull).toBe('5')
   })
 
-  it('produces 10, 5, then 2; printing and reprocessing never advance the handled total', async () => {
+  it('uses the opening inventory across three runs and keeps reprints stable', async () => {
     const { container } = render(<App />)
     enableRepeat()
     await upload(inventoryInput(container), file('inventory.csv', inventoryText))
     await latest(container, 'morning.csv', { 'Black sleeves': 10 })
     await process(container)
-    expect(quantities(container, 'Black sleeves').pull).toBe('10')
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '10', sold: '10', stock: '100' })
     await markHandled(container)
     expect(screen.getByText('inventory.csv')).toBeTruthy()
     const timestamps = historyTimes().map((time) => ({ value: time.dateTime, text: time.textContent }))
 
     await latest(container, 'afternoon.csv', { 'Black sleeves': 15 })
     await process(container)
-    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '5', sold: '5', stock: '100' })
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '5', sold: '5', stock: '85 (100)' })
     expect(within(container.querySelector('.report-card')!).getByRole('heading', { name: /Additional restock/i })).toBeTruthy()
     expect(container.querySelector('.report-card')?.textContent).toContain('morning.csv')
     expect(container.querySelector('.report-card')?.textContent).toContain('afternoon.csv')
@@ -195,16 +195,41 @@ describe('optional additional Soft restocks', () => {
     fireEvent.click(screen.getByRole('button', { name: /Print.*Restock/i }))
     await waitFor(() => expect(window.print).toHaveBeenCalledOnce())
     await process(container)
-    expect(quantities(container, 'Black sleeves').pull).toBe('5')
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '5', sold: '5', stock: '85 (100)' })
     expect(historyTimes().map((time) => ({ value: time.dateTime, text: time.textContent }))).toEqual(timestamps)
 
     await markHandled(container)
     expect(handledRegion().querySelector('.repeat-history')?.firstElementChild?.textContent).toContain('afternoon.csv')
     await latest(container, 'evening.csv', { 'Black sleeves': 17 })
     await process(container)
-    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '2', sold: '2', stock: '100' })
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '2', sold: '2', stock: '83 (100)' })
     expect(within(handledRegion()).getByText('morning.csv').closest('[hidden]')).toBeNull()
     expect(within(handledRegion()).getByText('afternoon.csv').closest('[hidden]')).toBeNull()
+  })
+
+  it('pairs a replacement inventory export with its current sales and estimates later stock from that pair', async () => {
+    const { container } = render(<App />)
+    enableRepeat()
+    const openingInventory = file('morning-stock.csv', inventoryText)
+    await upload(inventoryInput(container), openingInventory)
+    await latest(container, 'morning.csv', { 'Black sleeves': 10 })
+    await markHandled(container)
+    await latest(container, 'afternoon.csv', { 'Black sleeves': 15 })
+    await process(container)
+    expect(quantities(container, 'Black sleeves').stock).toBe('85 (100)')
+
+    await upload(inventoryInput(container), file('afternoon-stock.csv', 'Product,Balance\nBoard Games >>Black sleeves,48'))
+    await process(container)
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '5', sold: '5', stock: '48' })
+    await process(container)
+    expect(quantities(container, 'Black sleeves').stock).toBe('48')
+    await markHandled(container)
+    await latest(container, 'evening.csv', { 'Black sleeves': 17 })
+    await process(container)
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '2', sold: '2', stock: '46 (48)' })
+    await upload(inventoryInput(container), openingInventory)
+    await process(container)
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '2', sold: '2', stock: '83 (100)' })
   })
 
   it('starts midway through a day by importing a handled run made from multiple separate sales files', async () => {
@@ -216,7 +241,7 @@ describe('optional additional Soft restocks', () => {
     await importHandled()
     expect(handledRegion().textContent).toContain('Added')
     await process(container)
-    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '2', sold: '2', stock: '100' })
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '2', sold: '2', stock: '83 (100)' })
     expect(container.querySelector('.report-card')?.textContent).toContain('handled-a.csv')
     expect(container.querySelector('.report-card')?.textContent).toContain('handled-b.csv')
   })
@@ -323,25 +348,28 @@ describe('optional additional Soft restocks', () => {
     expect([...container.querySelectorAll('.report-card .qty-to-pull')].every((node) => Number(node.textContent) >= 0)).toBe(true)
   })
 
-  it('retains inventory caps and zero, negative, and missing-item Verify Stock treatment for additional quantities', async () => {
+  it('caps pulls by estimated stock and sends depleted balances and missing items to Verify Stock', async () => {
     const { container } = render(<App />)
     enableRepeat()
     await upload(inventoryInput(container), file('inventory.csv', inventoryText))
-    const items = { 'Low stock': 10, 'Negative stock': 10, 'Zero stock': 10, 'Missing item': 10 }
+    const items = { 'Negative stock': 10, 'Zero stock': 10, 'Missing item': 10 }
     await latest(container, 'first.csv', items)
     await process(container)
     await markHandled(container)
-    await latest(container, 'next.csv', Object.fromEntries(Object.keys(items).map((key) => [key, 15])))
+    await latest(container, 'next.csv', { 'Low stock': 2, Other: 20, 'Negative stock': 15, 'Zero stock': 15, 'Missing item': 15 })
     await process(container)
-    expect(quantities(container, 'Low stock')).toEqual({ pull: '3', sold: '5', stock: '3' })
-    expect(quantities(container, 'Negative stock')).toEqual({ pull: '0', sold: '5', stock: '-2' })
-    expect(quantities(container, 'Zero stock')).toEqual({ pull: '0', sold: '5', stock: '0' })
+    expect(quantities(container, 'Low stock')).toEqual({ pull: '1', sold: '2', stock: '1 (3)' })
+    expect(quantities(container, 'Other')).toEqual({ pull: '0', sold: '20', stock: '0 (20)' })
+    expect(quantities(container, 'Negative stock')).toEqual({ pull: '0', sold: '5', stock: '-17 (-2)' })
+    expect(quantities(container, 'Zero stock')).toEqual({ pull: '0', sold: '5', stock: '-15 (0)' })
     expect(quantities(container, 'Missing item')).toEqual({ pull: '0', sold: '5', stock: 'Not found' })
+    expect(printedRow(container, 'Other')?.closest('.verify-section')).not.toBeNull()
     expect(printedRow(container, 'Negative stock')?.closest('.verify-section')).not.toBeNull()
 
     fireEvent.click(screen.getByText('Report & Print Settings'))
     fireEvent.click(await screen.findByRole('checkbox', { name: /Print Verify Stock/ }))
     expect(printedRow(container, 'Negative stock')).toBeNull()
+    expect(printedRow(container, 'Other')).toBeNull()
     expect(printedRow(container, 'Low stock')).not.toBeNull()
   })
 
@@ -386,15 +414,15 @@ describe('optional additional Soft restocks', () => {
     await markHandled(container)
     await latest(container, 'latest.csv', { 'Black sleeves': 15 })
     await process(container)
-    expect(quantities(container, 'Black sleeves').pull).toBe('5')
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '5', sold: '5', stock: '85 (100)' })
 
     fireEvent.click(repeatToggle())
     await process(container)
-    expect(quantities(container, 'Black sleeves').pull).toBe('15')
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '15', sold: '15', stock: '100' })
     expect(within(container.querySelector('.report-card')!).getByRole('heading', { name: 'Inventory Restock List' })).toBeTruthy()
     enableRepeat()
     await process(container)
-    expect(quantities(container, 'Black sleeves').pull).toBe('5')
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '5', sold: '5', stock: '85 (100)' })
   })
 
   it('ignores a late handled-file read after Clear all', async () => {
@@ -485,7 +513,7 @@ describe('optional additional Soft restocks', () => {
     const next = CapturedWorker.instances.at(-1)!
     expect(next.request.handledTotals?.find((row) => row.key === 'black sleeves')?.quantity).toBe(10)
     act(() => next.finish())
-    expect(quantities(container, 'Black sleeves').pull).toBe('5')
+    expect(quantities(container, 'Black sleeves')).toEqual({ pull: '5', sold: '5', stock: '85 (100)' })
 
     fireEvent.click(processButton())
     const stale = CapturedWorker.instances.at(-1)!

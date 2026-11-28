@@ -849,6 +849,11 @@ main {
   text-align: center;
 }
 
+.original-stock {
+  color: #506476;
+  font-weight: 400;
+}
+
 .qty-to-pull {
   color: #0b669b;
   font-size: 1.24em;

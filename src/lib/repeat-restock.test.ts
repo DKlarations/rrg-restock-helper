@@ -26,18 +26,28 @@ function handled(item: string, quantity: number, categories?: string[]): Handled
 const sleevesInventory = inventory([['Accessories >>Black Sleeves', 100]])
 
 describe('repeat Soft restock', () => {
-  it('compares each cumulative run with the handled totals: 10, then 5, then 2', () => {
-    let baseline: HandledSalesTotal[] = []
-    const pulls: number[] = []
-    for (const quantity of [10, 15, 17]) {
-      const report = buildBaseReport([sales([['Black Sleeves', quantity]])], sleevesInventory, baseline)
-      pulls.push(report.matchedItems[0].qtyToPull)
-      expect(report.matchedItems[0].qtySold).toBe(pulls.at(-1))
-      expect(report.repeat?.latestTotals[0].quantity).toBe(quantity)
-      baseline = report.repeat!.nextHandledTotals
-    }
-    expect(pulls).toEqual([10, 5, 2])
-    expect(baseline[0].quantity).toBe(17)
+  it('deducts all cumulative sales from opening stock and only new sales count toward the next pull', () => {
+    const stock = inventory([['Accessories >>Black Sleeves', 20]])
+    const openingSales: HandledSalesTotal[] = []
+    const morning = buildBaseReport([sales([['Black Sleeves', 10]])], stock, [], openingSales)
+    expect(morning.matchedItems[0]).toMatchObject({ currentStock: 10, originalStock: 20, qtySold: 10, qtyToPull: 10 })
+
+    const midday = buildBaseReport([sales([['Black Sleeves', 15]])], stock, morning.repeat!.nextHandledTotals, openingSales)
+    expect(midday.matchedItems[0]).toMatchObject({ currentStock: 5, originalStock: 20, qtySold: 5, qtyToPull: 5 })
+
+    const lateSales = [sales([['Black Sleeves', 17]])]
+    const afternoon = buildBaseReport(lateSales, stock, midday.repeat!.nextHandledTotals, openingSales)
+    expect(afternoon.matchedItems[0]).toMatchObject({ currentStock: 3, originalStock: 20, qtySold: 2, qtyToPull: 2 })
+    expect(afternoon.repeat!.nextHandledTotals[0].quantity).toBe(17)
+    expect(buildBaseReport(lateSales, stock, midday.repeat!.nextHandledTotals, openingSales)).toEqual(afternoon)
+  })
+
+  it('deducts only sales after the cutoff for a replacement inventory export', () => {
+    const replacement = inventory([['Accessories >>Black Sleeves', 20]])
+    const snapshotSales = [handled('Black Sleeves', 10)]
+    const lastHandled = [handled('Black Sleeves', 15)]
+    const report = buildBaseReport([sales([['Black Sleeves', 17]])], replacement, lastHandled, snapshotSales)
+    expect(report.matchedItems[0]).toMatchObject({ currentStock: 13, originalStock: 20, qtySold: 2, qtyToPull: 2 })
   })
 
   it('adds nonoverlapping files within each run before comparing cumulative totals', () => {
@@ -90,23 +100,32 @@ describe('repeat Soft restock', () => {
     expect(report.repeat?.nextHandledTotals.find((row) => row.item === 'Returned')?.quantity).toBe(0)
   })
 
-  it('keeps the stock cap and all Verify Stock cases while advancing by sales rather than physical pulls', () => {
+  it('caps pulls by adjusted stock and sends depleted and missing items to Verify Stock', () => {
     const stock = inventory([
-      ['Games >>Limited', 3], ['Games >>Negative', -4], ['Games >>Zero', 0],
+      ['Games >>Limited', 8], ['Games >>Negative', 1], ['Games >>Zero', 5],
     ])
+    const morning = ['Limited', 'Negative', 'Zero', 'Missing'].map((name) => handled(name, 10))
     const report = buildBaseReport([sales([
       ['Limited', 15], ['Negative', 15], ['Zero', 15], ['Missing', 15],
-    ])], stock, ['Limited', 'Negative', 'Zero', 'Missing'].map((name) => handled(name, 10)))
+    ])], stock, morning, morning)
     const display = applyReportSettings(report, DEFAULT_SETTINGS)
-    expect(display.groups.flatMap((group) => group.items).map((item) => [item.item, item.qtySold, item.qtyToPull]))
-      .toEqual([['Limited', 5, 3]])
-    expect(display.verifyItems.map((item) => [item.item, item.qtySold, item.qtyToPull, item.currentStock, item.issue]))
-      .toEqual([
-        ['Negative', 5, 0, -4, 'negative-stock'],
-        ['Zero', 5, 0, 0, 'zero-stock'],
-        ['Missing', 5, 0, null, 'not-found'],
-      ])
+    expect(display.groups.flatMap((group) => group.items)).toMatchObject([
+      { item: 'Limited', qtySold: 5, qtyToPull: 3, currentStock: 3, originalStock: 8 },
+    ])
+    expect(display.verifyItems).toMatchObject([
+      { item: 'Negative', qtySold: 5, qtyToPull: 0, currentStock: -4, originalStock: 1, issue: 'negative-stock' },
+      { item: 'Zero', qtySold: 5, qtyToPull: 0, currentStock: 0, originalStock: 5, issue: 'zero-stock' },
+      { item: 'Missing', qtySold: 5, qtyToPull: 0, currentStock: null, issue: 'not-found' },
+    ])
+    expect(display.verifyItems[2].originalStock).toBeUndefined()
+    expect(report.negativeInventoryProducts).toEqual([])
     expect(report.repeat?.nextHandledTotals.every((total) => total.quantity === 15)).toBe(true)
+  })
+
+  it('counts every sale of an item first sold after the inventory cutoff, including prior handled runs', () => {
+    const stock = inventory([['Games >>Late Seller', 12]])
+    const report = buildBaseReport([sales([['Late Seller', 5]])], stock, [handled('Late Seller', 3)], [])
+    expect(report.matchedItems[0]).toMatchObject({ currentStock: 7, originalStock: 12, qtySold: 2, qtyToPull: 2 })
   })
 
   it('tracks all sales despite user ignore and Singles/Misc filters so later preference changes cannot re-pull them', () => {
@@ -148,8 +167,11 @@ describe('repeat Soft restock', () => {
       handled('Old Hidden', 10, ['Hidey Hole']), handled('[HH] Old Marked', 10),
       handled('Old Event', 10, ['Events']), handled('Old Member', 10, ['Club Memberships']),
     ]
-    const second = buildBaseReport([sales([['Mixed', 11]])], stock, [...first.repeat!.nextHandledTotals, ...oldTotals])
+    const second = buildBaseReport([sales([
+      ['Mixed', 11], ['Hidden', 12], ['Marked', 11], ['Employee', 12],
+    ])], stock, [...first.repeat!.nextHandledTotals, ...oldTotals], first.repeat!.latestTotals)
     expect(second.repeat?.comparisons).toEqual([{ key: 'mixed', item: 'Mixed', latest: 11, handled: 10, additional: 1 }])
+    expect(second.matchedItems).toMatchObject([{ item: 'Mixed', currentStock: 4, originalStock: 5, qtyToPull: 1 }])
     expect(second.repeat?.nextHandledTotals.filter((total) => !total.excluded)).toHaveLength(1)
     expect(second.repeat?.nextHandledTotals.filter((total) => total.excluded)).toHaveLength(oldTotals.length)
     expect(second.unmatchedItems).toEqual([])
@@ -202,6 +224,15 @@ describe('repeat Soft restock', () => {
     expect(second.repeat?.comparisons[0].additional).toBe(0)
     expect(second.repeat?.comparisons[0].error).toBeUndefined()
     expect(second.matchedItems).toEqual([])
+  })
+
+  it('treats stock exhausted by fractional sales as zero', () => {
+    const stock = inventory([['Accessories >>Black Sleeves', 0.2]])
+    const opening = [handled('Black Sleeves', 0.1)]
+    const report = buildBaseReport([sales([['Black Sleeves', 0.3]])], stock, opening, opening)
+    expect(applyReportSettings(report, DEFAULT_SETTINGS).verifyItems).toMatchObject([
+      { item: 'Black Sleeves', currentStock: 0, originalStock: 0.2, qtyToPull: 0, issue: 'zero-stock' },
+    ])
   })
 
   it('preserves the ordinary report shape and results when repeat processing is omitted', () => {

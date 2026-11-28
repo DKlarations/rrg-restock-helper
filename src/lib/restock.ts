@@ -22,6 +22,7 @@ export type RestockItem = {
   categories: string[]
   categoryLabel: string
   currentStock: number | null
+  originalStock?: number
   qtySold: number
   qtyToPull: number
   firstSeen: number
@@ -256,6 +257,13 @@ function inventoryCategorySource(products: InventoryProduct[]): InventoryProduct
   ) ?? products.find((product) => normalizeName(product.categories[0] ?? '') !== 'deactivate') ?? products[0]
 }
 
+function quantityDifference(left: number, right: number): number {
+  // Totals summed from separate CSV rows can differ by machine rounding.
+  const difference = left - right
+  const tolerance = Number.EPSILON * Math.max(1, Math.abs(left), Math.abs(right)) * 4
+  return Math.abs(difference) <= tolerance ? 0 : difference
+}
+
 function compareHandledSales(
   latestTotals: HandledSalesTotal[],
   handledTotals: HandledSalesTotal[],
@@ -272,10 +280,7 @@ function compareHandledSales(
     const source = latestTotal ?? handledTotal!
     const latest = latestTotal?.quantity ?? 0
     const handled = handledTotal?.quantity ?? 0
-    const rawDifference = latest - handled
-    // Summing files can make otherwise equal decimal quantities differ by machine rounding.
-    const roundingTolerance = Number.EPSILON * Math.max(1, Math.abs(latest), Math.abs(handled)) * 4
-    const difference = Math.abs(rawDifference) <= roundingTolerance ? 0 : rawDifference
+    const difference = quantityDifference(latest, handled)
     comparisons.push({
       key,
       item: source.item,
@@ -295,11 +300,16 @@ function compareHandledSales(
   return { latestTotals, nextHandledTotals, comparisons }
 }
 
-/** Supplying handled totals enables repeat restocks; omitting them preserves ordinary Soft processing. */
+/**
+ * Handled totals set the cutoff for new pulls. Inventory sales totals set the
+ * separate cutoff for stock estimates: [] means opening stock, and an omitted
+ * cutoff uses the uploaded balance directly.
+ */
 export function buildBaseReport(
   salesInputs: CsvInput[],
   inventoryInput: CsvInput,
   handledTotals?: HandledSalesTotal[],
+  inventorySalesTotals?: HandledSalesTotal[],
 ): BaseReport {
   const inventoryRows = parseCsv<InventoryCsvRow>(inventoryInput, REQUIRED_INVENTORY_HEADERS)
   const inventoryMap = new Map<string, InventoryProduct[]>()
@@ -415,6 +425,7 @@ export function buildBaseReport(
   }
 
   let repeat: RepeatRestockReport | undefined
+  let additionalByKey: Map<string, number> | undefined
   if (handledTotals !== undefined) {
     const isRepeatExcluded = (total: HandledSalesTotal): boolean => {
       const matches = inventoryMap.get(total.key)
@@ -455,17 +466,18 @@ export function buildBaseReport(
     }
     repeat = compareHandledSales(latestTotals, visibleHandledTotals)
     repeat.nextHandledTotals.push(...excludedHandledTotals)
-    const additionalByKey = new Map(repeat.comparisons.map((comparison) => [comparison.key, comparison.additional]))
-    for (const [key, sale] of salesTotals) {
-      sale.quantity = additionalByKey.get(key) ?? 0
-    }
+    additionalByKey = new Map(repeat.comparisons.map((comparison) => [comparison.key, comparison.additional]))
   }
 
   const matchedItems: RestockItem[] = []
   const unmatchedItems: RestockItem[] = []
+  const salesAtInventory = repeat && inventorySalesTotals
+    ? new Map(inventorySalesTotals.map((total) => [total.key, total.quantity]))
+    : undefined
 
   for (const [key, sale] of salesTotals) {
-    if (sale.quantity <= 0) continue
+    const qtySold = additionalByKey ? additionalByKey.get(key) ?? 0 : sale.quantity
+    if (qtySold <= 0) continue
     const inventoryMatches = inventoryMap.get(key)
 
     if (!inventoryMatches) {
@@ -477,7 +489,7 @@ export function buildBaseReport(
         categories,
         categoryLabel: categories.length > 0 ? categoryLabel(categories) : 'Needs Review',
         currentStock: null,
-        qtySold: sale.quantity,
+        qtySold,
         qtyToPull: 0,
         firstSeen: sale.firstSeen,
         isMiscOrSingle: isMiscOrSingle(sale.displayName, categories),
@@ -486,7 +498,11 @@ export function buildBaseReport(
       continue
     }
 
-    const balance = inventoryMatches.reduce((sum, product) => sum + product.balance, 0)
+    const originalStock = inventoryMatches.reduce((sum, product) => sum + product.balance, 0)
+    const salesSinceInventory = salesAtInventory
+      ? quantityDifference(sale.quantity, salesAtInventory.get(key) ?? 0)
+      : 0
+    const balance = salesSinceInventory === 0 ? originalStock : quantityDifference(originalStock, salesSinceInventory)
     const categorySource = inventoryCategorySource(inventoryMatches)
     const categories = categorySource.categories
     const issue = balance < 0 ? 'negative-stock' : balance === 0 ? 'zero-stock' : undefined
@@ -497,8 +513,9 @@ export function buildBaseReport(
       categories,
       categoryLabel: categoryLabel(categories),
       currentStock: balance,
-      qtySold: sale.quantity,
-      qtyToPull: Math.max(0, Math.min(sale.quantity, balance)),
+      ...(salesSinceInventory !== 0 ? { originalStock } : {}),
+      qtySold,
+      qtyToPull: Math.max(0, Math.min(qtySold, balance)),
       firstSeen: sale.firstSeen,
       isMiscOrSingle: isMiscOrSingle(categorySource.displayName || sale.displayName, categories),
       issue,
