@@ -4,6 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { buildBaseReport, type CsvInput, type HandledSalesTotal } from './lib/restock'
 import type { ReportWorkerResult } from './report.worker'
+import type { ChecklistRun } from './lib/checklistTypes'
+
+let shared = { revision: 0, runs: [] as ChecklistRun[] }
+vi.mock('./lib/checklistStorage', () => ({
+  loadDesk: async () => structuredClone(shared),
+  saveDesk: async (_revision: number, runs: ChecklistRun[]) => {
+    shared = { revision: shared.revision + 1, runs: structuredClone(runs) }
+    return structuredClone(shared)
+  },
+  DeskConflict: class extends Error {},
+}))
 
 const inventoryText = [
   'Product,Balance',
@@ -16,12 +27,13 @@ const inventoryText = [
 ].join('\n')
 
 beforeEach(() => {
+  shared = { revision: 0, runs: [] }
   localStorage.clear()
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} })))
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('Worker', undefined)
   CapturedWorker.instances = []
-  vi.spyOn(window, 'print').mockImplementation(() => {})
+  vi.spyOn(window, 'print').mockImplementation(() => { window.dispatchEvent(new Event('afterprint')) })
 })
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -136,7 +148,65 @@ class CapturedWorker {
   }
 }
 
+describe('shared Soft checklists', () => {
+  it('opens the saved checklist on a fresh app visit and shows print settings only for an active report', async () => {
+    const first = render(<App />)
+    expect(screen.getByText('Report & Print Settings').closest('[hidden]')).toBeTruthy()
+    await upload(inventoryInput(first.container), file('inventory.csv', inventoryText))
+    await latest(first.container, 'morning.csv', { 'Black sleeves': 2 })
+    await process(first.container)
+    const settings = screen.getByText('Report & Print Settings').closest('summary')!
+    expect(settings.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(settings)
+    await screen.findByRole('checkbox', {name:/Print Category Headings/})
+    fireEvent.click(screen.getByRole('button', {name:'Print Restock List'}))
+    const notes = await screen.findByRole('textbox', {name:'Notes'})
+    fireEvent.change(notes, {target:{value:'Checked the display case'}})
+    await waitFor(() => expect(Object.values(shared.runs[0].results).some(row => row.note === 'Checked the display case')).toBe(true))
+    first.unmount()
+    localStorage.clear()
+
+    render(<App />)
+    const reopened = await screen.findByRole('textbox', {name:'Notes'}) as HTMLTextAreaElement
+    expect(reopened.value).toBe('Checked the display case')
+    expect(screen.getByRole('button', {name:'Reprint'})).toBeTruthy()
+    expect(screen.getByText('Report & Print Settings').closest('[hidden]')).toBeTruthy()
+  })
+})
+
 describe('optional additional Soft restocks', () => {
+  it('reprints the saved list, then explicitly closes the unfinished checklist before issuing the next regular list', async () => {
+    const { container } = render(<App />)
+    await upload(inventoryInput(container), file('inventory.csv', inventoryText))
+    await latest(container, 'morning.csv', { 'Black sleeves': 2, Other: 1 })
+    await process(container)
+    fireEvent.click(screen.getByRole('button', { name: 'Print Restock List' }))
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(1))
+    const firstId = shared.runs[0].id
+    const desk = screen.getByRole('region', { name: 'Checklist Confirmation' })
+    fireEvent.click(within(desk).getByRole('button', { name: 'Not found' }))
+    fireEvent.click(within(desk).getByRole('button', { name: 'Reprint' }))
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(2))
+    expect(shared.runs.map(run => run.id)).toEqual([firstId])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reprocess' }))
+    const nextPrint = await screen.findByRole('button', { name: 'Next regular print' })
+    fireEvent.click(nextPrint)
+    const gate = await screen.findByRole('region', { name: 'Unfinished checklists' })
+    expect(within(gate).getAllByRole('button')).toHaveLength(2)
+    fireEvent.click(within(gate).getByRole('button', { name: 'Finish previous checklist' }))
+    expect(shared.runs[0].closed).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Next regular print' }))
+    const confirm = await screen.findByRole('button', { name: 'Carry 1 unchecked & print' })
+    fireEvent.click(confirm)
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(3))
+    expect(shared.runs).toHaveLength(2)
+    expect(shared.runs[0]).toMatchObject({ id: firstId, closed: true, consumed: true })
+    expect(shared.runs[1].rows.map(row => [row.item, row.qtyToPull, row.age, row.unchecked])).toEqual([
+      ['Black sleeves', 4, 1, false], ['Other', 2, 1, true],
+    ])
+  })
+
   it('keeps the original multi-file Soft calculation and print presentation when disabled', async () => {
     const { container } = render(<App />)
     expect(repeatToggle().checked).toBe(false)
@@ -349,6 +419,7 @@ describe('optional additional Soft restocks', () => {
   })
 
   it('caps pulls by estimated stock and sends depleted balances and missing items to Verify Stock', async () => {
+    localStorage.setItem('rrg-restock-helper-settings-v8', JSON.stringify({printVerifyStock:false}))
     const { container } = render(<App />)
     enableRepeat()
     await upload(inventoryInput(container), file('inventory.csv', inventoryText))
@@ -367,9 +438,9 @@ describe('optional additional Soft restocks', () => {
     expect(printedRow(container, 'Negative stock')?.closest('.verify-section')).not.toBeNull()
 
     fireEvent.click(screen.getByText('Report & Print Settings'))
-    fireEvent.click(await screen.findByRole('checkbox', { name: /Print Verify Stock/ }))
-    expect(printedRow(container, 'Negative stock')).toBeNull()
-    expect(printedRow(container, 'Other')).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /Print Verify Stock/ })).toBeNull()
+    expect(printedRow(container, 'Negative stock')).not.toBeNull()
+    expect(printedRow(container, 'Other')).not.toBeNull()
     expect(printedRow(container, 'Low stock')).not.toBeNull()
   })
 
@@ -386,7 +457,7 @@ describe('optional additional Soft restocks', () => {
     await markHandled(container)
     await latest(container, 'second.csv', { 'Black sleeves': 15, 'Paint bottle': 4 })
     await process(container)
-    fireEvent.click(screen.getByText('Report & Print Settings'))
+    expect(screen.getByText('Report & Print Settings').closest('summary')?.getAttribute('aria-expanded')).toBe('true')
     const savedIgnore = await screen.findByRole('textbox') as HTMLTextAreaElement
     expect(savedIgnore.value).toBe('Paint')
     fireEvent.change(savedIgnore, { target: { value: '' } })

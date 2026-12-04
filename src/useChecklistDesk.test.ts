@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { DeskConflict, loadDesk, saveDesk } from './lib/checklistStorage'
+import { DEFAULT_SETTINGS } from './lib/restock'
+import type { ChecklistResult, ChecklistRun } from './lib/checklistTypes'
+import useChecklistDesk from './useChecklistDesk'
+
+vi.mock('./lib/checklistStorage', () => ({
+  DeskConflict: class extends Error {}, loadDesk:vi.fn(), saveDesk:vi.fn(),
+}))
+
+const found: ChecklistResult = {status:'found',count:2,note:''}
+const missing: ChecklistResult = {status:'miss',count:0,note:''}
+let shared: {revision:number; runs:ChecklistRun[]}
+function write(revision: number, runs: ChecklistRun[]) {
+  if (revision !== shared.revision) throw new DeskConflict()
+  shared = {revision:revision+1,runs:structuredClone(runs)}
+  return structuredClone(shared)
+}
+function otherDevice(updates: Partial<ChecklistRun>) {
+  write(shared.revision, [{...shared.runs[0],...updates}])
+}
+beforeEach(() => {
+  vi.resetAllMocks()
+  shared = {revision:1,runs:[{id:'run',kind:'regular',printedAt:'2026-12-03T15:00:00Z',parts:1,
+    rows:['Azul','Catan'].map(item => ({id:item,key:item,item,categoryLabel:'Board Games',categories:['Board Games'],
+      currentStock:8,qtyToPull:2,qtySold:2,firstSeen:1,isMiscOrSingle:false,section:'regular',age:0,
+      unchecked:false,detail:'',note:'',part:1})), handoffNotes:[], results:{},note:'',closed:false,
+    consumed:false,settings:DEFAULT_SETTINGS,inventoryFileName:'inventory.csv',salesFileNames:['sales.csv'],
+    repeatContext:null,repeatErrors:[]}]}
+  vi.mocked(loadDesk).mockImplementation(async () => structuredClone(shared))
+  vi.mocked(saveDesk).mockImplementation(async (revision,runs) => write(revision,runs))
+})
+afterEach(cleanup)
+
+async function open() {
+  const {result} = renderHook(useChecklistDesk)
+  await waitFor(() => expect(result.current.ready).toBe(true))
+  return result
+}
+
+it('rebases row outcomes without overwriting an item note, another row or the remote handoff', async () => {
+  const desk = await open()
+  otherDevice({note:'Receiving cart upstairs',results:{Catan:missing,Azul:{status:'',count:null,note:'Check display'}}})
+  act(() => desk.current.updateResult('run','Azul',found))
+  await waitFor(() => expect(desk.current.saving).toBe(false))
+  expect(shared.runs[0].results).toEqual({Azul:{...found,note:'Check display',autoUnchecked:undefined},Catan:missing})
+  expect(shared.runs[0].note).toBe('Receiving cart upstairs')
+  expect(desk.current.error).toBe('')
+})
+
+it('keeps a local same-field draft visible and the remote result intact until explicit discard succeeds', async () => {
+  const desk = await open()
+  otherDevice({results:{Azul:missing}})
+  act(() => desk.current.updateResult('run','Azul',found))
+  await waitFor(() => expect(desk.current.conflicted).toBe(true))
+  expect(shared.runs[0].results.Azul.status).toBe('miss')
+  expect(desk.current.runs[0].results.Azul.status).toBe('found')
+  vi.mocked(loadDesk).mockRejectedValueOnce(new Error('Server offline'))
+  await act(() => desk.current.retry())
+  expect(desk.current.conflicted).toBe(true)
+  expect(desk.current.runs[0].results.Azul.status).toBe('found')
+  await act(() => desk.current.retry())
+  expect(desk.current.conflicted).toBe(false)
+  expect(desk.current.runs[0].results.Azul.status).toBe('miss')
+  expect(shared.revision).toBe(2)
+})
+
+it('flushes queued edits before finishing and refuses to finish while a save fails', async () => {
+  const desk = await open()
+  act(() => desk.current.updateNote('run','Checked upstairs'))
+  vi.mocked(saveDesk).mockRejectedValueOnce(new Error('Server offline'))
+  const finish = vi.fn((runs: ChecklistRun[]) => runs.map(run => ({...run,closed:true})))
+  let completed = true
+  await act(async () => { completed = await desk.current.transact(finish) })
+  expect(completed).toBe(false)
+  expect(finish).not.toHaveBeenCalled()
+  expect(desk.current.runs[0].note).toBe('Checked upstairs')
+  expect(shared.runs[0].closed).toBe(false)
+  await act(async () => { completed = await desk.current.transact(finish) })
+  expect(completed).toBe(true)
+  expect(finish.mock.calls[0][0][0].note).toBe('Checked upstairs')
+  expect(shared.runs[0]).toMatchObject({note:'Checked upstairs',closed:true})
+})
+
+it('recognizes saved keystrokes after a lost response and keeps later edits', async () => {
+  const desk = await open()
+  vi.mocked(saveDesk).mockImplementationOnce(async (revision,runs) => {
+    write(revision,runs)
+    throw new Error('Connection closed before the acknowledgement')
+  })
+  act(() => { desk.current.updateNote('run','A'); desk.current.updateNote('run','AB') })
+  await waitFor(() => expect(desk.current.error).toMatch(/Connection closed/))
+  expect(shared.runs[0].note).toBe('AB')
+  otherDevice({results:{Catan:missing}})
+  act(() => desk.current.updateNote('run','ABC'))
+  await act(() => desk.current.retry())
+  expect(desk.current.error).toBe('')
+  expect(desk.current.conflicted).toBe(false)
+  expect(desk.current.runs[0].note).toBe('ABC')
+  expect(desk.current.runs[0].results.Catan.status).toBe('miss')
+  expect(shared.runs[0].note).toBe('ABC')
+})

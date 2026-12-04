@@ -1,0 +1,38 @@
+import type { RepeatReportContext } from '../RepeatRestockPanel'
+import type { ReportSettings, RestockItem, RepeatSalesComparison } from './restock'
+
+export type ChecklistRow = RestockItem & {
+  id: string
+  section: 'regular' | 'follow' | 'verify'
+  age: number
+  unchecked: boolean
+  detail: string
+  note: string
+  part: number
+}
+
+export type ChecklistResult = {
+  status: '' | 'found' | 'miss' | 'skip' | 'partial-check' | 'partial-out' | 'out' | 'verify-found' | 'recheck' | 'retired'
+  count: number | null
+  note: string
+  reason?: string
+  autoUnchecked?: boolean
+}
+
+export type ChecklistRun = {
+  id: string
+  kind: 'regular' | 'additional'
+  printedAt: string
+  rows: ChecklistRow[]
+  parts: number
+  handoffNotes: string[]
+  results: Record<string, ChecklistResult>
+  note: string
+  closed: boolean
+  consumed: boolean
+  settings: ReportSettings
+  inventoryFileName: string
+  salesFileNames: string[]
+  repeatContext: RepeatReportContext | null
+  repeatErrors: RepeatSalesComparison[]
+}

@@ -1,0 +1,46 @@
+// Only these projected paper-checklist fields may enter the shared desk.
+// Uploaded CSV files and the source report records are never part of its contract.
+const text = value => typeof value === 'string'
+const bool = value => typeof value === 'boolean'
+const number = value => typeof value === 'number' && Number.isFinite(value)
+const nullableNumber = value => value === null || number(value)
+const natural = value => Number.isSafeInteger(value) && value >= 0
+const strings = value => Array.isArray(value) && value.every(text)
+const oneOf = (...choices) => value => choices.includes(value)
+const optional = test => value => value === undefined || test(value)
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const arrayOf = test => value => Array.isArray(value) && value.every(test)
+const shape = fields => value => record(value) &&
+  Object.keys(value).every(key => Object.hasOwn(fields, key)) &&
+  Object.entries(fields).every(([key, test]) => test(value[key]))
+
+export const validId = value => text(value) && value.length > 0 && value.length <= 200 && !/\p{Cc}/u.test(value)
+const row = shape({
+  key: text, item: text, categories: strings, categoryLabel: text, currentStock: nullableNumber,
+  originalStock: optional(number), qtySold: number, qtyToPull: number, firstSeen: number, isMiscOrSingle: bool,
+  issue: optional(oneOf('zero-stock','negative-stock','not-found')), id: text, section: oneOf('regular','follow','verify'),
+  age: natural, unchecked: bool, detail: text, note: text, part: natural,
+})
+const settings = shape({
+  includeMiscAndSingles: bool, showCategoryHeadings: bool, printVerifyStock: optional(bool), splitReport: bool,
+  splitCount: value => natural(value) || value === 'max', printFontSize: number,
+  rowDensity: oneOf('microcompact','subcompact','compact','standard','roomy'), ignoreText: text,
+})
+const result = shape({
+  status: oneOf('','found','miss','skip','partial-check','partial-out','out','verify-found','recheck','retired'),
+  count: nullableNumber, note: text, reason: optional(text), autoUnchecked: optional(bool),
+})
+const repeatContext = shape({runNumber: natural, generatedAt: text, handledFileNames: strings})
+const repeatError = shape({key: text, item: text, latest: number, handled: number, additional: number, error: optional(text)})
+export const validRun = shape({
+  id: validId, kind: oneOf('regular', 'additional'), printedAt: text, rows: arrayOf(row), parts: natural,
+  handoffNotes: strings, results: value => record(value) && Object.values(value).every(result),
+  note: text, closed: bool, consumed: bool, settings, inventoryFileName: text, salesFileNames: strings,
+  repeatContext: value => value === null || repeatContext(value), repeatErrors: arrayOf(repeatError),
+})
+
+export function validUpdate(body) {
+  return shape({revision: natural, ids: arrayOf(validId), changes: arrayOf(validRun)})(body) &&
+    new Set(body.ids).size === body.ids.length &&
+    new Set(body.changes.map(run => run.id)).size === body.changes.length
+}

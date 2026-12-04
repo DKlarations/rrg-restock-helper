@@ -13,6 +13,23 @@ The Restockulator turns Red Raccoon Games sales and inventory CSV exports into a
 
 All CSV processing happens locally in the browser. The files are not uploaded to an application server.
 
+## Shared Soft checklist desk
+
+The first Soft print saves a dated packet with its printable rows, source filenames and print settings. In **Checklist Confirmation**, select the line number shown on the paper packet. Each split part starts at 01. In the paper list, Tab moves to the next line and Shift+Tab moves back. The ↑ and ↓ keys also move between lines.
+
+On pull rows, press **1** for Found, **2** for Not found, or **3** for Couldn’t check. Choosing Found with an empty count records the full requested pull. In Verify Stock, press **1** for Confirmed out, **2** for Found stock, or **3** for Still needs checking. Found stock requires the number of copies found.
+
+**Reprint** uses the original packet. An open prior checklist must be finished or explicitly carried forward before the next regular print. Same-day Additional restocks contribute their misses to the next regular list.
+
+Ignore-list and Misc./Singles settings apply to fresh demand. A previously printed item that staff still need to find or verify stays on the follow-up list even if those settings change. Hidey Hole and permanently excluded non-stock items stay off the sheet. Qty Sold shows fresh sales, and a line carried solely from an earlier sheet shows zero. Printed times and dated handoff notes use the store’s Central time zone.
+
+Open the regular Restockulator URL on any computer to see the same saved Soft checklists. Anyone who can reach that deployment can view the packets, record results and edit notes on an open checklist. Report and print preferences are local to each browser.
+
+- **Development and preview** use Node.js 22.13 or newer for local SQLite storage. On Windows the default file is `%LOCALAPPDATA%\Red Raccoon Games\Restockulator\checklists.sqlite`. Set `RESTOCKULATOR_DATA_DIR` on the server to choose another private directory outside the served project. The database persists across server restarts.
+- **Hosted Vercel** serves `/api/checklists` using Upstash Redis REST. Configure the server-side `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` variables, then redeploy. A complete `RESTOCKULATOR_REDIS_REST_URL` / `RESTOCKULATOR_REDIS_REST_TOKEN` or `KV_REST_API_URL` / `KV_REST_API_TOKEN` pair is also supported. The service requires a writable token.
+
+Checklist saves use a desk revision. A concurrent edit is checked against the latest saved version before the app accepts the next write. Shared data includes checklist rows, notes, results and print metadata. Source CSV contents stay in the browser.
+
 ## Additional Soft restocks
 
 The optional **Subtract already-handled sales** control starts off. Leave it off to use the existing Soft upload, calculation, and printing workflow.
@@ -56,7 +73,7 @@ Hard preferences are saved in the current browser, including category selections
 - Processing is shown first; other categories retain their first-seen sales order.
 - Board Games alphabetical filing segments are removed from printed category headings.
 - Zero, negative, and genuinely unmatched inventory records appear under **Verify Stock**.
-- Verify Stock starts on a new printed page when the list is not split. In split mode, each coworker packet gets its own Verify Stock subsection after its ordinary restock rows.
+- Soft packets include Regular Restock, Restock Follow-Up and Verify Stock in that order whenever the respective sections have items. Each coworker packet includes its assigned rows.
 - Items or categories containing the words Misc. or Singles can be included or excluded with a setting.
 - Exact items, categories, paths, and wildcard prefixes can be added to the ignore list.
 
@@ -72,7 +89,7 @@ After Soft processing, a second disclosure beside the duplicate warning lists pr
 
 - Print category headings
 - Include or exclude Misc. and Singles items
-- Include or exclude Verify Stock from printed pages
+- Always print eligible Verify Stock rows
 - Split the report into 2–5 balanced coworker packets, keeping categories intact when practical
 - Count each Verify Stock row as three ordinary restock rows when balancing the work
 - Allow oversized categories to continue across packets when needed to balance the workload

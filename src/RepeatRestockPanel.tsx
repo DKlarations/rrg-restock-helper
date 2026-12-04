@@ -3,6 +3,7 @@ import { ChevronDown, FileSpreadsheet } from 'lucide-react'
 import { TextStateSwap } from '@rrg/ui-motion'
 import MotionDetails from './MotionDetails'
 import { formatQuantity, type BaseReport, type HandledSalesTotal } from './lib/restock'
+import { formatChecklistTimestamp } from './lib/checklist'
 import './RepeatRestock.css'
 
 export type HandledRun = {
@@ -30,7 +31,7 @@ export function RepeatPrintSources({ context, salesFileNames, showGenerated = fa
 }) {
   return <div className="repeat-print-sources">
     <p><strong>Run {context.runNumber} · Qty Sold shows additional sales.</strong> Parentheses show the uploaded stock balance.</p>
-    {showGenerated && <p><strong>Generated:</strong> {new Date(context.generatedAt).toLocaleString('en-US')}</p>}
+    {showGenerated && <p><strong>Generated:</strong> {formatChecklistTimestamp(context.generatedAt)}</p>}
     <p><strong>Latest sales:</strong> {salesFileNames.join(', ')}</p>
     <p><strong>Already handled:</strong> {context.handledFileNames.join(', ')}</p>
   </div>

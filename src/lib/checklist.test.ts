@@ -1,0 +1,142 @@
+import { describe, expect, it } from 'vitest'
+import { buildChecklistRun, formatChecklistTimestamp, startChecklistRun } from './checklist'
+import type { ChecklistResult, ChecklistRun } from './checklistTypes'
+import { applyReportSettings, buildBaseReport, DEFAULT_SETTINGS, splitReportIntoParts, type ReportSettings } from './restock'
+
+const morning = '2026-12-03T15:00:00.000Z'
+const afternoon = '2026-12-03T21:00:00.000Z'
+const tomorrow = '2026-12-04T15:00:00.000Z'
+const repeat = { runNumber: 2, generatedAt: afternoon, handledFileNames: ['morning.csv'] }
+
+function makeReport(sales: string[], inventory: string[], settings: ReportSettings = DEFAULT_SETTINGS) {
+  const base = buildBaseReport(
+    [{ name: 'sales.csv', text: ['Products and Categories,Quantity', ...sales].join('\n') }],
+    { name: 'inventory.csv', text: ['Product,Balance', ...inventory].join('\n') },
+  )
+  return applyReportSettings(base, settings)
+}
+
+function setResult(run: ChecklistRun, item: string, status: ChecklistResult['status'], count: number | null = null, note = '') {
+  const row = run.rows.find(itemRow => itemRow.item === item)!
+  run.results[row.id] = { status, count, note }
+}
+
+describe('stored Soft restock checklists', () => {
+  it('combines missed regular and Additional pulls with fresh demand once and retains one handoff per source', () => {
+    const inventory = ['Board Games >> Catan,12', 'CCG >> Sleeves,5']
+    const report = makeReport(['Catan,3'], inventory)
+    const first = buildChecklistRun(report, DEFAULT_SETTINGS, { ...repeat, handledFileNames: [] }, [], 'morning', morning)
+    expect(first.kind).toBe('regular')
+    first.note = 'Look in receiving.'
+    setResult(first, 'Catan', 'miss', 0, 'Check the returns.')
+    const extra = buildChecklistRun(makeReport(['Catan,2', 'Sleeves,3'], inventory), DEFAULT_SETTINGS, repeat, [first], 'extra', afternoon)
+    expect(extra.rows.map(row => [row.section, row.age, row.qtyToPull])).toEqual([['regular',0,2],['regular',0,3]])
+    expect(extra.handoffNotes).toEqual([])
+    expect(extra.repeatContext).toEqual(repeat)
+    const history = startChecklistRun([first], extra)
+    expect(history[0]).toBe(first)
+    setResult(extra, 'Catan', 'skip')
+    setResult(extra, 'Sleeves', 'found', 3)
+    extra.note = first.note
+    const current = makeReport(['Catan,1'], ['Board Games >> Catan,2'])
+    const next = buildChecklistRun(current, DEFAULT_SETTINGS, null, history, 'tomorrow', tomorrow)
+    expect(next.rows).toHaveLength(1)
+    expect(next.rows[0]).toMatchObject({item:'Catan', section:'regular', qtySold:1, qtyToPull:6, currentStock:2,
+      age:1, unchecked:true, note:'Check the returns.'})
+    expect(next.rows[0].detail).toContain('1 new + 5 carried forward')
+    expect(next.rows[0].detail).toContain('2 previously unchecked')
+    expect(next.handoffNotes).toHaveLength(2)
+    expect(next.handoffNotes[0]).not.toBe(next.handoffNotes[1])
+    expect(next.handoffNotes[0]).toContain('9:00 AM')
+    expect(next.handoffNotes[1]).toContain('3:00 PM')
+    expect(formatChecklistTimestamp('2026-07-01T14:00:00Z')).toContain('9:00 AM')
+    expect(formatChecklistTimestamp('')).toBe('Time unavailable')
+    expect(next.handoffNotes.every(note => note.includes('Look in receiving.'))).toBe(true)
+    const started = startChecklistRun(history, next)
+    expect(started.slice(0, 2).every(run => run.closed && run.consumed)).toBe(true)
+    expect(startChecklistRun(started, next)).toBe(started)
+    expect(first.closed).toBe(false)
+    setResult(next, 'Catan', 'miss', 0)
+    const again = buildChecklistRun(makeReport([], inventory), DEFAULT_SETTINGS, null, started, 'later', tomorrow)
+    expect(again.rows).toMatchObject([{section:'follow', age:2, qtySold:0, qtyToPull:6, note:'Check the returns.'}])
+    expect(again.handoffNotes).toEqual([])
+  })
+
+  it('retains partial counts and notes when staff explicitly carry an unfinished packet, and merges independent Verify work', () => {
+    const products = ['Draft', 'Short', 'Ended', 'Out', 'Found', 'Retired', 'Unknown', 'Needs audit']
+    const previous = makeReport(products.map(name => name + ',4'), products.map(name => 'CCG >> ' + name + ',' + (['Unknown','Needs audit'].includes(name) ? 0 : 6)))
+    const run = buildChecklistRun(previous, DEFAULT_SETTINGS, null, [], 'paper', morning)
+    setResult(run, 'Draft', '', 1, 'Three still missing.')
+    setResult(run, 'Short', 'partial-check', 2)
+    setResult(run, 'Ended', 'partial-out', 1)
+    setResult(run, 'Out', 'out', 0)
+    setResult(run, 'Found', 'found', 5)
+    setResult(run, 'Retired', 'retired')
+    setResult(run, 'Needs audit', 'recheck')
+    const fresh = makeReport(['Short,1', 'Found,1', 'Unknown,2'], ['CCG >> Short,0','CCG >> Found,0','CCG >> Unknown,-1'])
+    const next = buildChecklistRun(fresh, DEFAULT_SETTINGS, null, [run], 'next', tomorrow)
+    expect(next.rows.every(row => row.section === 'verify')).toBe(true)
+    expect(next.rows.filter(row => row.item === 'Short')).toHaveLength(1)
+    expect(next.rows.find(row => row.item === 'Short')).toMatchObject({qtyToPull:2, qtySold:1, age:1, unchecked:false})
+    expect(next.rows.find(row => row.item === 'Found')).toMatchObject({age:0, currentStock:0})
+    expect(next.rows.find(row => row.item === 'Unknown')).toMatchObject({age:1, unchecked:true, currentStock:-1})
+    expect(next.rows.find(row => row.item === 'Draft')).toMatchObject({qtySold:0, qtyToPull:3, unchecked:true, currentStock:null, note:'Three still missing.'})
+    expect(next.rows.filter(row => !row.unchecked).length).toBe(next.rows.findIndex(row => row.unchecked))
+    expect(next.rows.some(row => ['Ended','Out','Retired'].includes(row.item))).toBe(false)
+    const sealed = startChecklistRun([run], next)[0]
+    const draftId = run.rows.find(row => row.item === 'Draft')!.id
+    expect(sealed.results[draftId]).toMatchObject({status:'partial-check', count:1, autoUnchecked:true, note:'Three still missing.'})
+    expect(run.results[draftId].status).toBe('')
+    const remaining = buildChecklistRun(makeReport([], []), DEFAULT_SETTINGS, null, [next], 'later', tomorrow)
+    expect(remaining.rows.find(row => row.item === 'Draft')).toMatchObject({qtyToPull:3, age:2, unchecked:true})
+  })
+
+  it('refreshes inventory, excludes permanent non-stock lines, and preserves existing obligations through temporary filters', () => {
+    const names = ['Visible','Zero','Missing','Hidey','Relocated','Ignored','Excluded','Marked']
+    const first = buildChecklistRun(makeReport(names.map(name => name + ',2'), names.map(name => 'Dice >> ' + name + ',2')),
+      DEFAULT_SETTINGS, null, [], 'one', morning)
+    for (const name of names) setResult(first, name, 'miss', 0)
+    const settings = { ...DEFAULT_SETTINGS, ignoreText: 'Ignore*' }
+    const updated = makeReport(['Ignored,6', 'Excluded,3'], ['Dice >> Visible,2','Dice >> Visible,3','Hidey Hole >> Visible,100',
+      'CCG >> Zero,0','Hidey Hole >> Hidey,10','Events >> Relocated,5','Dice >> Ignored,8',
+      'Dice >> Singles >> Excluded,7','CCG >> [HH] Marked,20'], settings)
+    const next = buildChecklistRun(updated, settings, null, [first], 'two', tomorrow)
+    expect(next.rows.map(row => [row.item,row.currentStock,row.qtyToPull])).toEqual([
+      ['Visible',5,2],['Zero',0,2],['Missing',null,2],['Ignored',8,2],['Excluded',7,2],
+    ])
+    expect(next.rows.every(row => row.section === 'follow' && row.qtySold === 0)).toBe(true)
+    expect(next.rows[1].categoryLabel).toBe('CCG')
+    expect(next.rows[2].detail).toContain('Missing from the current inventory export')
+    expect(next).not.toHaveProperty('checklistInventory')
+  })
+
+  it('prints current sales only on the fresh line when a previous Verify obligation is independent of a new pull', () => {
+    const run = buildChecklistRun(makeReport(['Sleeves,3'], ['CCG >> Sleeves,0']), DEFAULT_SETTINGS, null, [], 'one', morning)
+    setResult(run, 'Sleeves', 'recheck')
+    const next = buildChecklistRun(makeReport(['Sleeves,2'], ['CCG >> Sleeves,5']), DEFAULT_SETTINGS, null, [run], 'two', tomorrow)
+    expect(next.rows.map(row => [row.section,row.qtySold,row.qtyToPull,row.currentStock])).toEqual([
+      ['regular',2,2,5],['verify',0,0,5],
+    ])
+  })
+
+  it('keeps the normal weighted split assignments and gives every carried line exactly one packet', () => {
+    const settings = { ...DEFAULT_SETTINGS, splitReport:true, splitCount:2, printVerifyStock:false }
+    const names = ['Board Games >> A','Board Games >> B','Dice >> C','Dice >> D','Dice >> E','Dice >> F']
+    const report = makeReport(names.map(name => name.split(' >> ')[1] + ',2'), names.map((name,i) => name + ',' + (i % 3 === 2 ? 0 : 4)), settings)
+    const first = buildChecklistRun(report, settings, null, [], 'one', morning)
+    const parts = splitReportIntoParts(report.groups, report.verifyGroups, 2)
+    for (const [i, part] of parts.entries()) {
+      const expected = [...part.groups,...part.verifyGroups].flatMap(group => group.items.map(row => row.item))
+      expect(first.rows.filter(row => row.part === i+1).map(row => row.item)).toEqual(expected)
+    }
+    expect(first.settings.printVerifyStock).toBe(true)
+    for (const row of first.rows) setResult(first,row.item,row.section === 'verify' ? 'verify-found' : 'miss',2)
+    const later = buildChecklistRun(makeReport(['Z,1'], ['Food games >> Z,3'], settings), settings, null, [first], 'two', tomorrow)
+    expect(later.parts).toBe(2)
+    expect(later.rows.filter(row => row.section === 'follow')).toHaveLength(4)
+    expect(new Set(later.rows.map(row => row.id)).size).toBe(5)
+    expect(new Set(later.rows.map(row => row.part))).toEqual(new Set([1,2]))
+    expect(buildChecklistRun(makeReport([], []),settings,null,[],'empty',tomorrow).rows).toEqual([])
+  })
+})
+

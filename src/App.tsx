@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { Accordion, AnimatedCheckbox, SlidingTabs, TextStateSwap } from '@rrg/ui-motion'
 import MotionDetails from './MotionDetails'
 import HardRestockPanel from './HardRestockPanel'
-import RepeatRestockPanel, { RepeatErrors, RepeatPrintSources, type HandledRun, type RepeatReportContext } from './RepeatRestockPanel'
+import ChecklistWorkflow, { type ChecklistControls } from './ChecklistWorkflow'
+import RepeatRestockPanel, { type HandledRun, type RepeatReportContext } from './RepeatRestockPanel'
 import {
   AlertTriangle,
   ArrowDown,
@@ -23,13 +24,10 @@ import {
   buildBaseReport,
   DEFAULT_SETTINGS,
   formatQuantity,
-  splitReportIntoParts,
   type BaseReport,
   type CsvInput,
   type HandledSalesTotal,
-  type ReportGroup,
   type ReportSettings,
-  type RestockItem,
 } from './lib/restock'
 
 type LoadedFile = CsvInput & {
@@ -76,6 +74,7 @@ function loadSettings(): ReportSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...saved,
+      printVerifyStock: true,
       splitReport: false,
       printFontSize:
         isMigratingPreviousDefaults && saved.printFontSize === 10
@@ -211,78 +210,6 @@ function FileDropZone({
   )
 }
 
-function ReportRow({ item }: { item: RestockItem }) {
-  return (
-    <div className="report-row">
-      <span className="pull-checkbox" aria-hidden="true" />
-      <span className="report-item-name">{item.item}</span>
-      <strong className="qty-to-pull">{formatQuantity(item.qtyToPull)}</strong>
-      <span className="qty-sold">{formatQuantity(item.qtySold)}</span>
-      <span className={`current-stock ${item.currentStock != null && item.currentStock < 0 ? 'negative-number' : ''}`}>
-        {formatQuantity(item.currentStock)}
-        {item.originalStock !== undefined && <span className="original-stock"> ({formatQuantity(item.originalStock)})</span>}
-      </span>
-    </div>
-  )
-}
-
-function ReportTableHeader() {
-  return (
-    <div className="report-row report-table-header">
-      <span className="item-heading">Item</span>
-      <span>Qty to Pull</span>
-      <span>Qty Sold</span>
-      <span>Current Stock</span>
-    </div>
-  )
-}
-
-function ReportGroups({
-  groups,
-  showCategoryHeadings,
-}: {
-  groups: ReportGroup[]
-  showCategoryHeadings: boolean
-}) {
-  return groups.map((group) => (
-    <section className="report-group" key={group.key}>
-      {showCategoryHeadings && <h3>{group.label}</h3>}
-      {group.items.map((item) => <ReportRow item={item} key={item.key} />)}
-    </section>
-  ))
-}
-
-function VerifySection({
-  groups,
-  packet = false,
-}: {
-  groups: ReportGroup[]
-  packet?: boolean
-}) {
-  if (groups.length === 0) return null
-
-  return (
-    <section className={`verify-section${packet ? ' packet-verify-section' : ''}`}>
-      <div className="verify-heading">
-        <AlertTriangle size={20} />
-        <div>
-          <h3>VERIFY STOCK</h3>
-          <p>These items are out of stock, negative, or missing from the inventory report.</p>
-        </div>
-      </div>
-      <ReportTableHeader />
-      {groups.map((group) => (
-        <section className="verify-group" key={group.key}>
-          <h4>{group.label}</h4>
-          {group.items.map((item) => (
-            <ReportRow item={item} key={`${item.key}-${item.firstSeen}`} />
-          ))}
-        </section>
-      ))}
-    </section>
-  )
-}
-
 function App() {
   const [mode, setMode] = useState<'soft' | 'hard'>('soft')
   const [hardOpened, setHardOpened] = useState(false)
@@ -313,7 +240,12 @@ function App() {
   const processingRequest = useRef(0)
   const processingWorker = useRef<Worker | null>(null)
   const processingInFlight = useRef(false)
-  const [printDate, setPrintDate] = useState(() => new Date())
+  const [previewDate] = useState(() => new Date().toISOString())
+  const checklist = useRef<ChecklistControls>(null)
+  const [issued, setIssued] = useState<BaseReport | null>(null)
+  const [paperRows, setPaperRows] = useState(0)
+  const [hasChecklists, setHasChecklists] = useState(false)
+  const [preparingRestock, setPreparingRestock] = useState(false)
   const isReading = readingSales > 0 || readingInventory || (repeatEnabled && readingHandled > 0)
   const cancelProcessing = useCallback(() => {
     if (processingInFlight.current && processingTargetRef.current === 'handled') autoImportAttempt.current = null
@@ -335,37 +267,12 @@ function App() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings))
   }, [settings])
 
-  useEffect(() => {
-    const updatePrintDate = () => setPrintDate(new Date())
-    window.addEventListener('beforeprint', updatePrintDate)
-    return () => window.removeEventListener('beforeprint', updatePrintDate)
-  }, [])
-
   const report = useMemo(
     () => (baseReport ? applyReportSettings(baseReport, settings) : null),
     [baseReport, settings],
   )
 
-  const splitParts = useMemo(() => {
-    if (!report) return []
-    if (!settings.splitReport) {
-      return [{
-        groups: report.groups,
-        verifyGroups: [],
-        restockItemCount: report.restockItemCount,
-        verifyItemCount: 0,
-        workload: report.restockItemCount,
-      }]
-    }
-    return splitReportIntoParts(
-      report.groups,
-      settings.printVerifyStock ? report.verifyGroups : [],
-      settings.splitCount,
-    )
-  }, [report, settings.printVerifyStock, settings.splitCount, settings.splitReport])
-
-  const totalPrintableRows = (report?.restockItemCount ?? 0) +
-    (settings.printVerifyStock ? report?.verifyItems.length ?? 0 : 0)
+  const totalPrintableRows = Math.max(paperRows, (report?.restockItemCount ?? 0) + (report?.verifyItems.length ?? 0))
   const maximumNumericSplit = Math.max(2, Math.min(5, totalPrintableRows || 2))
   const splitCountOptions = Array.from(
     { length: maximumNumericSplit - 1 },
@@ -473,6 +380,7 @@ function App() {
     const inputs = target === 'handled' ? handledFiles : salesFiles
     if (!inputs.length || !inventoryFiles.length || processingInFlight.current || isReading || (target !== 'current' && !repeatEnabled)) return
     if (target !== 'handled' && repeatEnabled && handledFiles.length > 0) return
+    if (target === 'current') setPreparingRestock(false)
     const handled = handledHistory.at(-1)
     const handledTotals = repeatEnabled ? handled?.totals ?? [] : undefined
     const inventory = inventoryFiles[0]
@@ -613,50 +521,6 @@ function App() {
     setSettings((current) => ({ ...current, [key]: value }))
   }
 
-  const printReport = () => {
-    setPrintDate(new Date())
-    window.setTimeout(() => window.print(), 0)
-  }
-
-  const reportStyle = {
-    '--print-font-size': `${settings.printFontSize}pt`,
-    '--report-row-padding': {
-      microcompact: '0',
-      subcompact: '0.06rem',
-      compact: '0.15rem',
-      standard: '0.23rem',
-      roomy: '0.4rem',
-    }[settings.rowDensity],
-    '--category-row-padding': {
-      microcompact: '0.04rem',
-      subcompact: '0.12rem',
-      compact: '0.2rem',
-      standard: '0.34rem',
-      roomy: '0.55rem',
-    }[settings.rowDensity],
-    '--verify-category-row-padding': {
-      microcompact: '0.03rem',
-      subcompact: '0.08rem',
-      compact: '0.13rem',
-      standard: '0.2rem',
-      roomy: '0.28rem',
-    }[settings.rowDensity],
-    '--report-row-min-height': {
-      microcompact: '1.05rem',
-      subcompact: '1.35rem',
-      compact: '1.65rem',
-      standard: '1.95rem',
-      roomy: '2.25rem',
-    }[settings.rowDensity],
-    '--pull-checkbox-size': {
-      microcompact: '0.82rem',
-      subcompact: '0.95rem',
-      compact: '1.03rem',
-      standard: '1.1rem',
-      roomy: '1.18rem',
-    }[settings.rowDensity],
-  } as React.CSSProperties
-
   return (
     <div className="app-shell">
       <header className="site-header">
@@ -693,6 +557,7 @@ function App() {
             <div>
               <p className="eyebrow">UPLOAD REPORTS</p>
               <h2>Choose the files to compare</h2>
+              {hasChecklists && <a className="checklist-shortcut" href="#paper-checklists" onClick={() => checklist.current?.focusEntry()}>Open Checklist Confirmation</a>}
             </div>
             {(salesFiles.length > 0 || inventoryFiles.length > 0 || isReading || handledHistory.length > 0 || handledFiles.length > 0) && (
               <button type="button" className="icon-button text-button" onClick={reset}>
@@ -701,6 +566,7 @@ function App() {
             )}
           </div>
 
+          {preparingRestock && <p className="checklist-intake-hint" role="status">Use the sales and inventory files for the next regular restock. Remove earlier sales files and turn off subtraction before processing.</p>}
           <div className="upload-grid">
             <FileDropZone
               title="Sales reports"
@@ -769,12 +635,10 @@ function App() {
           )}
 
           <div className="process-row">
-            <p>
-              {repeatEnabled && handledFiles.length > 0
-                ? error ? 'Remove or replace the unreadable handled reports.'
-                  : inventoryFiles.length ? 'Reading already-handled reports…' : 'Waiting for inventory.'
-                : 'Files stay on this computer. Nothing is uploaded when the list is processed.'}
-            </p>
+            {repeatEnabled && handledFiles.length > 0 && <p>
+              {error ? 'Remove or replace the unreadable handled reports.'
+                : inventoryFiles.length ? 'Reading already-handled reports…' : 'Waiting for inventory.'}
+            </p>}
             <button
               type="button"
               className="primary-button"
@@ -804,8 +668,8 @@ function App() {
                 <button type="button" className="secondary-button" disabled={isProcessing || isReading} onClick={() => processFiles()}>
                   <RotateCcw size={17} /> Reprocess
                 </button>
-                <button type="button" className="primary-button" disabled={isProcessing || isReading} onClick={printReport}>
-                  <Printer size={18} /> Print Restock List
+                <button type="button" className="primary-button" disabled={isProcessing || isReading} onClick={() => checklist.current?.print()}>
+                  <Printer size={18} /> {issued && issued === baseReport ? 'Reprint Restock List' : 'Print Restock List'}
                 </button>
               </div>
             </section>
@@ -866,183 +730,112 @@ function App() {
               </section>
             )}
 
-            <MotionDetails className="settings-panel no-print" summary={
-              <>
-                <span><Settings2 size={19} /> Report &amp; Print Settings</span>
-                <ChevronDown size={19} className="summary-chevron" aria-hidden="true" />
-              </>
-            }>
-              <div className="settings-content">
-                <label className="toggle-setting">
-                  <AnimatedCheckbox
-                    wrapperClassName="motion-toggle"
-                    checked={settings.showCategoryHeadings}
-                    onChange={(event) => updateSetting('showCategoryHeadings', event.target.checked)}
-                  />
-                  <span><strong>Print Category Headings</strong><small>Group the report with its inventory path.</small></span>
-                </label>
-                <label className="toggle-setting">
-                  <AnimatedCheckbox
-                    wrapperClassName="motion-toggle"
-                    checked={settings.printVerifyStock}
-                    onChange={(event) => updateSetting('printVerifyStock', event.target.checked)}
-                  />
-                  <span><strong>Print Verify Stock</strong><small>Include the Verify Stock section on printed pages.</small></span>
-                </label>
-                <label className="toggle-setting">
-                  <AnimatedCheckbox
-                    wrapperClassName="motion-toggle"
-                    checked={settings.includeMiscAndSingles}
-                    onChange={(event) => updateSetting('includeMiscAndSingles', event.target.checked)}
-                  />
-                  <span><strong>Include card singles</strong><small>Show products inside any Singles category.</small></span>
-                </label>
-                <label className="field-setting">
-                  <span><strong>Print text size</strong><small>{settings.printFontSize} pt</small></span>
-                  <input
-                    type="range"
-                    min="6"
-                    max="14"
-                    step="1"
-                    value={settings.printFontSize}
-                    onChange={(event) => updateSetting('printFontSize', Number(event.target.value))}
-                  />
-                </label>
-                <label className="field-setting">
-                  <span><strong>Row spacing</strong><small>{ROW_DENSITY_LABELS[settings.rowDensity]}</small></span>
-                  <input
-                    type="range"
-                    min="0"
-                    max={ROW_DENSITIES.length - 1}
-                    step="1"
-                    value={ROW_DENSITIES.indexOf(settings.rowDensity)}
-                    onChange={(event) =>
-                      updateSetting('rowDensity', ROW_DENSITIES[Number(event.target.value)] ?? 'standard')
-                    }
-                  />
-                </label>
-                <div className="split-setting">
-                  <label className="toggle-setting split-toggle-control">
-                    <AnimatedCheckbox
-                      wrapperClassName="motion-toggle"
-                      checked={settings.splitReport}
-                      onChange={(event) => updateSetting('splitReport', event.target.checked)}
-                    />
-                    <span>
-                      <strong>Split restock list</strong>
-                      <small>
-                        {settings.splitCount === 'max'
-                          ? 'Automatic · about 25 work units per part'
-                          : 'Balanced by workload'}
-                      </small>
-                    </span>
-                  </label>
-                  <select
-                    aria-label="Divide restock list into"
-                    value={splitCountValue}
-                    disabled={!settings.splitReport}
-                    onChange={(event) =>
-                      updateSetting(
-                        'splitCount',
-                        event.target.value === 'max' ? 'max' : Number(event.target.value),
-                      )
-                    }
-                  >
-                    {splitCountOptions.map((count) => (
-                      <option value={count} key={count}>{count}</option>
-                    ))}
-                    <option value="max">MAX25</option>
-                  </select>
-                </div>
-                <label className="ignore-setting">
-                  <span>
-                    <strong>Ignore list</strong>
-                    <small>
-                      One item or category per line.
-                      <br />
-                      End a name with * to ignore every matching prefix.
-                    </small>
-                  </span>
-                  <textarea
-                    rows={6}
-                    value={settings.ignoreText}
-                    onChange={(event) => updateSetting('ignoreText', event.target.value)}
-                    placeholder={'Soda\nSnacks\nTickets\nEvent name prefix*'}
-                  />
-                </label>
-              </div>
-            </MotionDetails>
-
-            <section className="report-card" style={reportStyle}>
-              <header className="print-report-header">
-                <div>
-                  <h2>{repeatContext?.handledFileNames.length ? 'Additional restock' : 'Inventory Restock List'}</h2>
-                </div>
-                <div className="report-meta">
-                  {repeatContext?.handledFileNames.length
-                    ? <span><strong>Generated:</strong> {new Date(repeatContext.generatedAt).toLocaleString('en-US')}</span>
-                    : <span><strong>Date:</strong> {printDate.toLocaleDateString('en-US')}</span>}
-                </div>
-              </header>
-
-              {!!repeatContext?.handledFileNames.length && <RepeatPrintSources context={repeatContext} salesFileNames={report.salesFileNames} />}
-
-              <div className="report-summary-strip">
-                <span><strong>{report.restockItemCount}</strong> items</span>
-                <span><strong>{formatQuantity(report.totalUnitsToPull)}</strong> units to pull</span>
-                <span><strong>{report.groups.length}</strong> sections</span>
-              </div>
-
-              {splitParts.map((part, partIndex) => {
-                return (
-                  <section
-                    className={settings.splitReport ? 'split-report-part' : 'report-part'}
-                    key={`part-${partIndex}-${part.groups.map((group) => group.key).join('|')}`}
-                  >
-                    {settings.splitReport && (
-                      <div className="split-part-heading">
-                        <strong>{repeatContext?.handledFileNames.length ? 'ADDITIONAL RESTOCK' : 'RESTOCK'} PART {partIndex + 1} OF {splitParts.length}</strong>
-                        <span>
-                          {part.restockItemCount} restock · {part.verifyItemCount} verify ·{' '}
-                          {part.workload} work unit{part.workload === 1 ? '' : 's'}
-                        </span>
-                      </div>
-                    )}
-                    {settings.splitReport && partIndex > 0 && !!repeatContext?.handledFileNames.length && <RepeatPrintSources context={repeatContext} salesFileNames={report.salesFileNames} showGenerated />}
-                    {part.groups.length > 0 && (
-                      <>
-                        <ReportTableHeader />
-                        <ReportGroups
-                          groups={part.groups}
-                          showCategoryHeadings={settings.showCategoryHeadings}
-                        />
-                      </>
-                    )}
-                    {settings.splitReport && (
-                      <VerifySection groups={part.verifyGroups} packet />
-                    )}
-                  </section>
-                )
-              })}
-
-              {report.groups.length === 0 && !settings.splitReport && (
-                <div className="empty-report">{repeatContext?.handledFileNames.length && report.repeat?.comparisons.every((row) => row.additional === 0 && !row.error)
-                  ? 'No additional sales to restock.'
-                  : 'No in-stock restock items remain with the current settings.'}</div>
-              )}
-
-              {!settings.splitReport && settings.printVerifyStock && (
-                <VerifySection groups={report.verifyGroups} />
-              )}
-
-              {report.repeat && <RepeatErrors comparisons={report.repeat.comparisons} printable />}
-
-              <footer className="print-footer">
-                Generated with {report.inventoryFileName}
-              </footer>
-            </section>
           </>
         )}
+        <div hidden={!report}>
+          <MotionDetails className="settings-panel no-print" summary={
+            <>
+              <span><Settings2 size={19} /> Report &amp; Print Settings</span>
+              <ChevronDown size={19} className="summary-chevron" aria-hidden="true" />
+            </>
+          }>
+            <div className="settings-content">
+              <label className="toggle-setting">
+                <AnimatedCheckbox
+                  wrapperClassName="motion-toggle"
+                  checked={settings.showCategoryHeadings}
+                  onChange={(event) => updateSetting('showCategoryHeadings', event.target.checked)}
+                />
+                <span><strong>Print Category Headings</strong><small>Group the report with its inventory path.</small></span>
+              </label>
+              <label className="toggle-setting">
+                <AnimatedCheckbox
+                  wrapperClassName="motion-toggle"
+                  checked={settings.includeMiscAndSingles}
+                  onChange={(event) => updateSetting('includeMiscAndSingles', event.target.checked)}
+                />
+                <span><strong>Include card singles</strong><small>Show products inside any Singles category.</small></span>
+              </label>
+              <label className="field-setting">
+                <span><strong>Print text size</strong><small>{settings.printFontSize} pt</small></span>
+                <input
+                  type="range"
+                  min="6"
+                  max="14"
+                  step="1"
+                  value={settings.printFontSize}
+                  onChange={(event) => updateSetting('printFontSize', Number(event.target.value))}
+                />
+              </label>
+              <label className="field-setting">
+                <span><strong>Row spacing</strong><small>{ROW_DENSITY_LABELS[settings.rowDensity]}</small></span>
+                <input
+                  type="range"
+                  min="0"
+                  max={ROW_DENSITIES.length - 1}
+                  step="1"
+                  value={ROW_DENSITIES.indexOf(settings.rowDensity)}
+                  onChange={(event) =>
+                    updateSetting('rowDensity', ROW_DENSITIES[Number(event.target.value)] ?? 'standard')
+                  }
+                />
+              </label>
+              <div className="split-setting">
+                <label className="toggle-setting split-toggle-control">
+                  <AnimatedCheckbox
+                    wrapperClassName="motion-toggle"
+                    checked={settings.splitReport}
+                    onChange={(event) => updateSetting('splitReport', event.target.checked)}
+                  />
+                  <span>
+                    <strong>Split restock list</strong>
+                    <small>
+                      {settings.splitCount === 'max'
+                        ? 'Automatic · about 25 work units per part'
+                        : 'Balanced by workload'}
+                    </small>
+                  </span>
+                </label>
+                <select
+                  aria-label="Divide restock list into"
+                  value={splitCountValue}
+                  disabled={!settings.splitReport}
+                  onChange={(event) =>
+                    updateSetting(
+                      'splitCount',
+                      event.target.value === 'max' ? 'max' : Number(event.target.value),
+                    )
+                  }
+                >
+                  {splitCountOptions.map((count) => (
+                    <option value={count} key={count}>{count}</option>
+                  ))}
+                  <option value="max">MAX25</option>
+                </select>
+              </div>
+              <label className="ignore-setting">
+                <span>
+                  <strong>Ignore list</strong>
+                  <small>
+                    One item or category per line.
+                    <br />
+                    End a name with * to ignore every matching prefix.
+                  </small>
+                </span>
+                <textarea
+                  rows={6}
+                  value={settings.ignoreText}
+                  onChange={(event) => updateSetting('ignoreText', event.target.value)}
+                  placeholder={'Soda\nSnacks\nTickets\nEvent name prefix*'}
+                />
+              </label>
+            </div>
+          </MotionDetails>
+        </div>
+        <ChecklistWorkflow ref={checklist} report={report} source={baseReport} settings={settings} repeatContext={repeatContext}
+          onPrepare={() => { setPreparingRestock(true); salesUploadRef.current?.focus(); salesUploadRef.current?.scrollIntoView?.({block:'center'}) }}
+          previewDate={previewDate} onPaperRows={setPaperRows} onHasChecklists={setHasChecklists}
+          onIssued={setIssued}/>
         </div>
 
         <div id="hard-panel" className="mode-panel" role="tabpanel" aria-labelledby="hard-tab" hidden={mode !== 'hard'}>
@@ -1064,7 +857,7 @@ function App() {
       </main>
 
       <footer className="site-footer no-print">
-        <span>Updated: 11.28.2026</span>
+        <span>Updated: 12.03.2026</span>
         <span>As always, let me know if you have any issues or ideas with this -Derek</span>
       </footer>
     </div>

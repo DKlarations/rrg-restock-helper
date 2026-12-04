@@ -306,6 +306,10 @@ main {
   font-size: 0.77rem;
 }
 
+@media (min-width: 761px) {
+  .process-row > button { margin-inline-start: auto; }
+}
+
 .primary-button,
 .secondary-button,
 .text-button {
@@ -1062,6 +1066,15 @@ main {
   }
 }
 
+.checklist-intake-hint { margin: 12px 25px 0; color: var(--blue-200); }
+.checklist-shortcut { display: inline-block; margin-top: 7px; color: var(--blue-200); font-size: .86rem; }
+@media screen and (max-width: 490px) {
+  .site-header { gap: 6px; min-height: 104px; }
+  .site-header img { width: clamp(32px, 10vw, 48px); height: auto; }
+  .title-lockup { gap: 4px; min-width: 0; }
+  .site-header h1 { font-size: clamp(1.25rem, 6vw, 1.8rem); }
+}
+
 @page {
   size: letter portrait;
   margin: 0.4in;
@@ -1153,3 +1166,10 @@ main {
   }
 
 }
+.checklist-workflow { margin: 20px 0; scroll-margin-top: 12px; }
+.checklist-sync-status { margin:6px 0 0; color:var(--muted); font-size:.8rem; }
+.checklist-gate, .checklist-storage-error { margin-bottom: 12px; padding: 15px 19px; border: 1px solid #a8814e; border-radius: 9px; background: #302d2b; color: #ffe3bb; }
+.checklist-gate h2 { margin: 0; font-size: 1.15rem; }
+.checklist-gate p, .checklist-storage-error p { margin: 5px 0 10px; }
+.checklist-print-only { display:none; }
+@media print { .checklist-print-only { display:block; } }

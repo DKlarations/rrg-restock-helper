@@ -54,6 +54,9 @@ export type RepeatRestockReport = {
 }
 
 export type BaseReport = {
+  // Used to refresh prior checklist items even when they have no sales in this run.
+  // A null entry identifies a product present only in excluded Hidey Hole stock.
+  checklistInventory?: Map<string, { item: string; categories: string[]; balance: number } | null>
   matchedItems: RestockItem[]
   unmatchedItems: RestockItem[]
   ignoredReportRows: number
@@ -363,12 +366,17 @@ export function buildBaseReport(
     .map((products) => products[0]?.displayName ?? '')
     .filter(Boolean)
     .sort((a, b) => a.localeCompare(b, 'en-US', { sensitivity: 'base' }))
-  const negativeInventoryProducts = [...inventoryMap.entries()].flatMap(([key, products]) => {
-    const currentStock = products.reduce((sum, product) => sum + product.balance, 0)
-    if (currentStock >= 0 || SYSTEM_IGNORED_ITEM_KEYS.has(key)) return []
+  const checklistInventory: BaseReport['checklistInventory'] = new Map()
+  for (const key of hideyHoleProductKeys) checklistInventory.set(key, null)
+  for (const [key, products] of inventoryMap) {
     const source = inventoryCategorySource(products)
-    if (source.categories.some((category) => SYSTEM_IGNORED_CATEGORY_KEYS.has(normalizeName(category)))) return []
-    return [{ key, item: source.displayName, currentStock }]
+    const balance = products.reduce((sum, product) => sum + product.balance, 0)
+    checklistInventory.set(key, { item: source.displayName, categories: source.categories, balance })
+  }
+  const negativeInventoryProducts = [...checklistInventory].flatMap(([key, stock]) => {
+    if (!stock || stock.balance >= 0 || SYSTEM_IGNORED_ITEM_KEYS.has(key)) return []
+    if (stock.categories.some((category) => SYSTEM_IGNORED_CATEGORY_KEYS.has(normalizeName(category)))) return []
+    return [{ key, item: stock.item, currentStock: stock.balance }]
   }).sort((a, b) => a.item.localeCompare(b.item, 'en-US', { sensitivity: 'base' }))
 
   const salesTotals = new Map<
@@ -534,9 +542,12 @@ export function buildBaseReport(
     )
   }
 
+  // Sold products already travel with their stock/category metadata.
+  for (const item of matchedItems) checklistInventory.delete(item.key)
   return {
     matchedItems,
     unmatchedItems,
+    ...(checklistInventory.size ? { checklistInventory } : {}),
     ignoredReportRows,
     duplicateInventoryNames,
     duplicateInventoryProductNames,
@@ -568,12 +579,17 @@ function parseIgnoreRules(ignoreText: string): { exact: Set<string>; prefixes: s
   return { exact, prefixes }
 }
 
+function permanentlyIgnored(item: RestockItem): boolean {
+  return SYSTEM_IGNORED_ITEM_KEYS.has(item.key)
+    || item.categories.some(category => SYSTEM_IGNORED_CATEGORY_KEYS.has(normalizeName(category)))
+}
+
 function matchesIgnoreRule(
   item: RestockItem,
   rules: { exact: Set<string>; prefixes: string[] },
 ): boolean {
   if (
-    SYSTEM_IGNORED_ITEM_KEYS.has(item.key) ||
+    permanentlyIgnored(item) ||
     rules.exact.has(item.key) ||
     rules.prefixes.some((prefix) => item.key.startsWith(prefix))
   ) {
@@ -581,10 +597,30 @@ function matchesIgnoreRule(
   }
   const fullPath = normalizeName(item.categoryLabel.replaceAll('›', '>>'))
   if (rules.exact.has(fullPath)) return true
-  return item.categories.some((category) => {
-    const categoryKey = normalizeName(category)
-    return SYSTEM_IGNORED_CATEGORY_KEYS.has(categoryKey) || rules.exact.has(categoryKey)
-  })
+  return item.categories.some(category => rules.exact.has(normalizeName(category)))
+}
+
+/** Optional filters govern fresh sales. Explicitly printed unresolved work stays on the list. */
+export function checklistStockResolver(report: DisplayReport) {
+  const sales = new Map([...report.matchedItems, ...report.unmatchedItems].map(item => [item.key, item]))
+  return (prior: RestockItem): RestockItem | null => {
+    const stock = report.checklistInventory?.get(prior.key)
+    if (stock === null) return null
+    const sale = sales.get(prior.key)
+    const categories = sale?.categories ?? stock?.categories ?? prior.categories
+    const item = sale?.item ?? stock?.item ?? prior.item
+    if (isHideyHoleInventoryRecord(item, categories)) return null
+    const currentStock = sale ? sale.currentStock : stock?.balance ?? null
+    const refreshed: RestockItem = {
+      ...prior, item, categories, categoryLabel: sale?.categoryLabel ?? (stock ? categoryLabel(categories) : prior.categoryLabel),
+      isMiscOrSingle: isMiscOrSingle(item, categories),
+      currentStock, originalStock: sale?.originalStock,
+      issue: currentStock === null ? 'not-found' : currentStock === 0 ? 'zero-stock'
+        : currentStock < 0 ? 'negative-stock' : undefined,
+    }
+    if (permanentlyIgnored(refreshed)) return null
+    return refreshed
+  }
 }
 
 export function applyReportSettings(
