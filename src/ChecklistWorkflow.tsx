@@ -1,4 +1,5 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { flushSync } from 'react-dom'
 import { TextStateSwap } from '@rrg/ui-motion'
 import ChecklistDesk from './ChecklistDesk'
 import ChecklistPaper from './ChecklistPaper'
@@ -30,8 +31,10 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
   const desk = useChecklistDesk()
   const [selected, setSelected] = useState('')
   const [printTarget, setPrintTarget] = useState<ChecklistRun | null>(null)
+  const [nativePrintTarget, setNativePrintTarget] = useState<ChecklistRun | null>(null)
   const [gate, setGate] = useState<{signature:string, report:DisplayReport, settings:ReportSettings} | null>(null)
   const panelRef = useRef<HTMLElement>(null)
+  const openedFromLink = useRef(window.location.hash === '#paper-checklists')
   const gateRef = useRef<HTMLDivElement>(null)
   const printBusy = useRef(false)
   const attempt = useRef<{source:BaseReport, id:string} | null>(null)
@@ -43,9 +46,32 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
   const activeGate = gate?.report === report && gate?.settings === settings ? gate : null
   useEffect(() => { onPaperRows(preview?.rows.length ?? 0) }, [preview, onPaperRows])
   useEffect(() => { onHasChecklists(desk.runs.length > 0) }, [desk.runs.length, onHasChecklists])
+  useEffect(() => {
+    if (openedFromLink.current && desk.runs.length && window.location.hash === '#paper-checklists') {
+      openedFromLink.current = false
+      requestAnimationFrame(() => panelRef.current?.scrollIntoView?.({block:'start'}))
+    }
+  }, [desk.runs.length])
   const openRuns = desk.runs.filter(run => !run.closed && !run.consumed)
   const unchecked = openRuns.reduce((sum,run) => sum + pendingLines(run),0)
-  const selectedId = desk.runs.some(run => run.id === selected) ? selected : desk.runs.at(-1)?.id ?? ''
+  const selectedRun = desk.runs.find(run => run.id === selected) ?? desk.runs.at(-1)
+  const selectedId = selectedRun?.id ?? ''
+  const savedForNativePrint = !report || issued ? selectedRun : undefined
+  useLayoutEffect(() => {
+    const beforePrint = () => {
+      if (!savedForNativePrint || panelRef.current?.closest('[hidden]')) return
+      // The browser captures the document as soon as beforeprint returns.
+      flushSync(() => setNativePrintTarget(savedForNativePrint))
+    }
+    const afterPrint = () => setNativePrintTarget(null)
+    window.addEventListener('beforeprint', beforePrint)
+    window.addEventListener('afterprint', afterPrint)
+    return () => {
+      window.removeEventListener('beforeprint', beforePrint)
+      window.removeEventListener('afterprint', afterPrint)
+    }
+  }, [savedForNativePrint])
+  const paperToPrint = printTarget ?? nativePrintTarget
   function printSaved(run: ChecklistRun) {
     printBusy.current = true
     setPrintTarget(run)
@@ -99,7 +125,7 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     requestAnimationFrame(() => {
       const panel = panelRef.current
       panel?.scrollIntoView?.({block:'start'})
-      panel?.querySelector<HTMLButtonElement>('.desk-index-line[aria-pressed="true"]')?.focus({preventScroll:true})
+      panel?.querySelector<HTMLInputElement>('input[type="search"]')?.focus({preventScroll:true})
     })
   }
   useImperativeHandle(ref, () => ({print: () => { void createOrReprint() }, focusEntry}))
@@ -127,6 +153,7 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
         nextRegularReady={!!report && !issued && !repeatContext?.handledFileNames.length}
         onNextRegular={() => { if (report && !issued && !repeatContext?.handledFileNames.length) void createOrReprint(); else onPrepare() }}
         onUpdateResult={desk.updateResult} onNote={desk.updateNote} onFinish={finish}
+        onMarkRemainingFound={desk.markRemainingFound} onUndoBulkFound={desk.undoBulkFound}
         onReprint={id => {const run=desk.runs.find(item=>item.id===id);if(run)printSaved({...run})}}
         busy={desk.working || desk.conflicted}/>}
       {(desk.saving || desk.working) && <p className="checklist-sync-status" role="status">
@@ -134,6 +161,6 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
       </p>}
     </section>
     {preview && <div className="checklist-paper-preview no-print"><ChecklistPaper run={preview}/></div>}
-    <div className="checklist-print-only">{printTarget ? <ChecklistPaper run={printTarget}/> : <p>Use Print Restock List or Reprint in the paper checklist to print a saved sheet.</p>}</div>
+    <div className="checklist-print-only">{paperToPrint ? <ChecklistPaper run={paperToPrint}/> : <p>Use Print Restock List or Reprint in the paper checklist to print a saved sheet.</p>}</div>
   </>
 }

@@ -17,6 +17,7 @@ export type ChecklistResult = {
   note: string
   reason?: string
   autoUnchecked?: boolean
+  bulkFoundId?: string
 }
 
 export type ChecklistRun = {
@@ -27,6 +28,7 @@ export type ChecklistRun = {
   parts: number
   handoffNotes: string[]
   results: Record<string, ChecklistResult>
+  lastBulkFound?: Record<number, string>
   note: string
   closed: boolean
   consumed: boolean

@@ -15,11 +15,13 @@ All CSV processing happens locally in the browser. The files are not uploaded to
 
 ## Shared Soft checklist desk
 
-The first Soft print saves a dated packet with its printable rows, source filenames and print settings. In **Checklist Confirmation**, select the line number shown on the paper packet. Each split part starts at 01. In the paper list, Tab moves to the next line and Shift+Tab moves back. The ↑ and ↓ keys also move between lines.
+The first Soft print saves a dated packet with its printable rows, source filenames and print settings. Each printed line has a number. A split packet starts at 01 in each part. In **Checklist Confirmation**, choose the matching part and search by item name or printed line number. Results show 25 lines per page. Mark the items missing from the shelf **Not found**, or open **Notes** on any line to record a comment. Notes can be saved before choosing a result.
 
-On pull rows, press **1** for Found, **2** for Not found, or **3** for Couldn’t check. Choosing Found with an empty count records the full requested pull. In Verify Stock, press **1** for Confirmed out, **2** for Found stock, or **3** for Still needs checking. Found stock requires the number of copies found.
+After entering the exceptions, **Mark remaining found** records the full requested quantity on every unanswered pull in that part, across all search results and pages. It preserves notes, previous results and quantities already entered. **Undo bulk found** reopens lines whose result was last set by that bulk action. Notes entered afterward stay attached. Verify Stock lines always need an individual result.
 
-**Reprint** uses the original packet. An open prior checklist must be finished or explicitly carried forward before the next regular print. Same-day Additional restocks contribute their misses to the next regular list.
+Use Tab and Shift+Tab on row titles to move between lines. On pull rows, press **1** for Found, **2** for Not found, or **3** for Couldn’t check. Choosing Found with an empty count records the full requested pull. In Verify Stock, press **1** for Confirmed out, **2** for Found stock, or **3** for Still needs checking. Found stock requires the number of copies found.
+
+Use **Print Restock List** for a new Soft report. To print a saved checklist, select its run in **Checklist Confirmation** and use **Reprint**. When viewing a saved checklist, the browser’s Print command also prints the saved packet. An open prior checklist must be finished or explicitly carried forward before the next regular print. Same-day Additional restocks contribute their misses to the next regular list.
 
 Ignore-list and Misc./Singles settings apply to fresh demand. A previously printed item that staff still need to find or verify stays on the follow-up list even if those settings change. Hidey Hole and permanently excluded non-stock items stay off the sheet. Qty Sold shows fresh sales, and a line carried solely from an earlier sheet shows zero. Printed times and dated handoff notes use the store’s Central time zone.
 
@@ -73,7 +75,7 @@ Hard preferences are saved in the current browser, including category selections
 - Processing is shown first; other categories retain their first-seen sales order.
 - Board Games alphabetical filing segments are removed from printed category headings.
 - Zero, negative, and genuinely unmatched inventory records appear under **Verify Stock**.
-- Soft packets include Regular Restock, Restock Follow-Up and Verify Stock in that order whenever the respective sections have items. Each coworker packet includes its assigned rows.
+- Every Soft packet ends its item list with **Verify Stock**, after any regular pulls and follow-ups. A packet with no verification rows says so on the sheet. Each coworker packet includes its assigned rows.
 - Items or categories containing the words Misc. or Singles can be included or excluded with a setting.
 - Exact items, categories, paths, and wildcard prefixes can be added to the ignore list.
 
@@ -98,7 +100,7 @@ After Soft processing, a second disclosure beside the duplicate warning lists pr
 - Micro-Compact, Subcompact, Compact, Standard, and Roomy row spacing
 - Locally saved ignore-list preferences
 
-The output is designed for US Letter paper and includes checkboxes, item names, quantity to pull, quantity sold, and current stock.
+The Soft output is designed for US Letter paper and includes checkboxes, printed line numbers, item names, quantity to pull, quantity sold, and current stock.
 
 ## Development
 

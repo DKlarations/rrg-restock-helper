@@ -1,9 +1,9 @@
-import { Fragment, useRef, useState, type KeyboardEvent } from 'react'
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Printer } from 'lucide-react'
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, MessageSquare, Printer, Search, X } from 'lucide-react'
 import { TextStateSwap } from '@rrg/ui-motion'
 import MotionDetails from './MotionDetails'
 import { formatQuantity } from './lib/restock'
-import { formatChecklistTimestamp } from './lib/checklist'
+import { canBulkFind, canUndoBulkFound, formatChecklistTimestamp } from './lib/checklist'
 import { checklistPartLines } from './lib/checklistLines'
 import type { ChecklistResult, ChecklistRow, ChecklistRun } from './lib/checklistTypes'
 import './ChecklistDesk.css'
@@ -13,6 +13,8 @@ type Props = {
   selectedId: string
   onSelect: (id: string) => void
   onUpdateResult: (runId: string, rowId: string, result: ChecklistResult) => void
+  onMarkRemainingFound: (runId: string, part: number) => void
+  onUndoBulkFound: (runId: string, part: number) => void
   onNote: (runId: string, note: string) => void
   onFinish: (runId: string) => void
   onReprint: (runId: string) => void
@@ -21,7 +23,6 @@ type Props = {
   busy: boolean
 }
 
-const sections = ['regular', 'follow', 'verify'] as const
 const sectionTitles = { regular: 'Regular Restock', follow: 'Restock Follow-Up', verify: 'Verify Stock' }
 const resultTitles: Record<ChecklistResult['status'], string> = {
   '': 'Unchecked', found: 'Found', miss: 'Not found', skip: 'Couldn’t check',
@@ -138,93 +139,235 @@ function ItemEntry({ row, entry, readOnly, busy, update }: {
   </fieldset>
 }
 
-function RunDesk({ run, onUpdateResult, onNote, onFinish, busy }: Pick<Props, 'onUpdateResult' | 'onNote' | 'onFinish' | 'busy'> & { run: ChecklistRun }) {
-  const columnsRef = useRef<HTMLDivElement>(null)
-  const [part, setPart] = useState(run.rows.find(row => !run.results[row.id]?.status)?.part ?? 1)
-  const [selectedRowId, setSelectedRowId] = useState(run.rows.find(row => !run.results[row.id]?.status)?.id ?? '')
-  const titleFor = (section: ChecklistRow['section']) => section === 'regular' && run.kind === 'additional' ? 'Additional Restock' : sectionTitles[section]
-  const handoffPart = run.rows.find(row => row.section === 'follow')?.part ?? 1
-  const handoffNotes = part === handoffPart ? run.handoffNotes : []
-  const { groups, ordered, lineNumbers } = checklistPartLines(run.rows, part)
-  const active = ordered.find(row => row.id === selectedRowId) ?? ordered[0]
-  const ordinal = active ? ordered.indexOf(active) : -1
-  const entered = run.rows.filter(row => run.results[row.id]?.status).length
+const pageSize = 25
+
+function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulkFound, busy }: Pick<Props,
+  'onUpdateResult' | 'onMarkRemainingFound' | 'onUndoBulkFound' | 'busy'> & {run: ChecklistRun, part: number}) {
+  const [query, setQuery] = useState('')
+  const [showAll, setShowAll] = useState(false)
+  const [page, setPage] = useState(0)
+  const [missedPage, setMissedPage] = useState(0)
+  const [selected, setSelected] = useState('')
+  const [highlight, setHighlight] = useState('')
+  const [feedback, setFeedback] = useState('')
+  const [focus, setFocus] = useState<{id: string, target: 'line' | 'notes' | 'detail'} | null>(null)
+  const search = useRef<HTMLInputElement>(null)
+  const inspector = useRef<HTMLElement>(null)
+  const missedPanel = useRef<HTMLElement>(null)
+  const lineButtons = useRef(new Map<string, HTMLButtonElement>())
   const readOnly = run.closed || run.consumed
-  function navigate(index: number) {
-    const row = ordered[index]
-    if (!row) return
-    setSelectedRowId(row.id)
-    const button = columnsRef.current?.querySelectorAll<HTMLButtonElement>('.desk-index-line')[index]
-    button?.focus({ preventScroll: true })
-    button?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  const {ordered, lineNumbers} = useMemo(() => checklistPartLines(run.rows, part), [run.rows, part])
+  const active = ordered.find(row => row.id === selected)
+  const result = (row: ChecklistRow) => run.results[row.id] ?? blank
+  const title = (row: ChecklistRow) => row.section === 'regular' && run.kind === 'additional' ? 'Additional Restock' : sectionTitles[row.section]
+  const openPulls = ordered.filter(row => canBulkFind(row, result(row)))
+  const verify = ordered.find(row => row.section === 'verify' && !result(row).status)
+  const missed = ordered.filter(row => result(row).status === 'miss')
+  const text = query.trim().toLowerCase()
+  const lineQuery = text.match(/^(?:line\s*#?\s*|#\s*)?(\d+)$/)
+  const matches = ordered.filter(row => {
+    if (lineQuery) return Number(lineNumbers.get(row.id)) === Number(lineQuery[1]) || row.item.toLowerCase() === text
+    if (text) return row.item.toLowerCase().includes(text)
+    return readOnly || showAll || !result(row).status
+  })
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / pageSize) - 1))
+  const currentMissedPage = Math.min(missedPage, Math.max(0, Math.ceil(missed.length / pageSize) - 1))
+  const visible = matches.slice(currentPage * pageSize, (currentPage + 1) * pageSize)
+  const ordinal = active ? ordered.indexOf(active) : -1
+  const handoffPart = run.rows.find(row => row.section === 'follow')?.part ?? 1
+
+  useLayoutEffect(() => {
+    if (!focus) return
+    const target = focus.target === 'line' ? lineButtons.current.get(focus.id)
+      : (focus.target === 'notes' && inspector.current?.querySelector('textarea')) || inspector.current
+    target?.focus({preventScroll:true})
+    target?.scrollIntoView?.({block:'nearest', inline:'nearest'})
+  }, [focus])
+
+  function select(row: ChecklistRow, target: 'line' | 'notes' | 'detail') {
+    setSelected(row.id)
+    setFocus({id: row.id, target})
   }
-  function handleKeys(event: KeyboardEvent<HTMLDivElement>) {
-    if (!active || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return
-    if (!(event.target instanceof Element) || event.target.closest('input, textarea, select, [contenteditable], [role="textbox"], [hidden], [inert], [aria-hidden="true"]')) return
-    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+  function navigate(row: ChecklistRow | undefined, target: 'line' | 'detail' = 'line') {
+    if (!row) return
+    const index = matches.indexOf(row)
+    if (index < 0) {
+      setQuery('')
+      setShowAll(true)
+      setPage(Math.floor(ordered.indexOf(row) / pageSize))
+    } else setPage(Math.floor(index / pageSize))
+    setHighlight('')
+    select(row, target)
+  }
+  function markMiss(row: ChecklistRow) {
+    if (busy || readOnly || !canBulkFind(row, result(row))) return
+    onUpdateResult(run.id, row.id, pullChoice(row, result(row), 'miss'))
+    const before = ordered.slice(0, ordered.indexOf(row)).filter(item => result(item).status === 'miss').length
+    setMissedPage(Math.floor(before / pageSize))
+    setQuery('')
+    setHighlight('')
+    setPage(0)
+    setFeedback('Line ' + lineNumbers.get(row.id) + ' · ' + row.item + ' marked not found.')
+    search.current?.focus()
+  }
+  function typingOrModified(event: KeyboardEvent) {
+    return event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && event.key !== 'Tab') || event.nativeEvent.isComposing ||
+      !(event.target instanceof Element) || !!event.target.closest('[hidden], [inert], [aria-hidden="true"]')
+  }
+  function searchKeys(event: KeyboardEvent<HTMLInputElement>) {
+    if (typingOrModified(event)) return
+    const candidates = matches.filter(row => canBulkFind(row, result(row)))
+    if (!candidates.length || busy || readOnly) return
+    if (event.key === 'Enter') {
       event.preventDefault()
-      navigate(ordinal + (event.key === 'ArrowDown' ? 1 : -1))
+      if (event.repeat) return
+      const row = candidates.find(item => item.id === highlight) ?? (text && candidates.length === 1 ? candidates[0] : undefined)
+      if (row) markMiss(row)
+    } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault()
+      const index = candidates.findIndex(row => row.id === highlight)
+      const next = event.key === 'ArrowDown' ? Math.min(index + 1, candidates.length - 1) : (index === -1 ? candidates.length - 1 : Math.max(index - 1, 0))
+      const row = candidates[next]
+      setHighlight(row.id)
+      setPage(Math.floor(matches.indexOf(row) / pageSize))
+      setFeedback('Line ' + lineNumbers.get(row.id) + ' · ' + row.item + ' selected.')
+    }
+  }
+  function itemKeys(event: KeyboardEvent<HTMLElement>) {
+    if (typingOrModified(event) || !(event.target instanceof Element) ||
+      event.target.closest('input, select, textarea, [contenteditable], [role="textbox"]')) return
+    const lineButton = event.target.closest<HTMLButtonElement>('.desk-index-line')
+    if (!lineButton && !inspector.current?.contains(event.target)) return
+    const row = lineButton ? ordered.find(item => item.id === lineButton.dataset.rowId) : active
+    if (!row) return
+    if (event.key === 'Tab' && lineButton) {
+      const neighbor = matches[matches.indexOf(row) + (event.shiftKey ? -1 : 1)]
+      if (neighbor) {event.preventDefault();navigate(neighbor)}
       return
     }
-    if (readOnly || busy || event.repeat || !['1', '2', '3'].includes(event.key)) return
-    const button = event.currentTarget.querySelector<HTMLButtonElement>(`.desk-outcomes button[aria-keyshortcuts="${event.key}"]`)
-    if (button) {
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault()
-      button.click()
+      const list = lineButton ? matches : ordered
+      navigate(list[list.indexOf(row) + (event.key === 'ArrowDown' ? 1 : -1)])
+      return
+    }
+    if (busy || readOnly || event.repeat || !['1', '2', '3'].includes(event.key) || row.id !== active?.id) return
+    const choice = inspector.current?.querySelector<HTMLButtonElement>('.desk-outcomes button[aria-keyshortcuts="' + event.key + '"]')
+    if (choice) {
+      event.preventDefault()
+      choice.click()
+      if (lineButton && !showAll && !text) setFocus({id:row.id,target:'detail'})
     }
   }
-  return <>
-    <div className="desk-progress">
-      {run.parts > 1 ? <label>Printed part<select value={part} onChange={event => {
-        setPart(Number(event.currentTarget.value))
-        setSelectedRowId('')
-      }}>{Array.from({ length: run.parts }, (_, index) => <option key={index} value={index + 1}>Part {index + 1} of {run.parts}</option>)}</select></label>
-        : <span>Part 1 of 1</span>}
-      <div><progress value={entered} max={run.rows.length || 1} aria-label="Checklist progress" />
-        <span aria-live="polite"><TextStateSwap>{`${entered} of ${run.rows.length} entered`}</TextStateSwap></span></div>
-    </div>
-    <div className="desk-columns" ref={columnsRef} onKeyDown={handleKeys} tabIndex={-1}>
-      <nav className="desk-index" aria-label="Paper list"><header><h3>Paper list</h3><span>{ordered.length} {ordered.length === 1 ? 'item' : 'items'}</span></header>
-        <div className="desk-index-scroll" key={part}>{groups.map((group, index) => (group.length > 0 || (sections[index] === 'follow' && handoffNotes.length > 0)) && <section key={sections[index]}>
-          <div className="desk-group-title"><h4>{titleFor(sections[index])}</h4><span>{group.filter(row => run.results[row.id]?.status).length}/{group.length}</span></div>
-          {sections[index] === 'follow' && handoffNotes.map((note, noteIndex) => <p className="desk-incoming" key={noteIndex}><strong>Handoff note</strong> · {note}</p>)}
-          {group.map((row, withinGroup) => {
-            const result = run.results[row.id] ?? blank
-            return <Fragment key={row.id}>
-              {row.section !== 'regular' && row.unchecked && !group[withinGroup - 1]?.unchecked && <div className="desk-unchecked">Previously unchecked</div>}
-              <button type="button" className="desk-index-line" aria-pressed={active?.id === row.id}
-                aria-label={`Line ${lineNumbers.get(row.id)}, ${row.item}, ${resultTitles[result.status]}`}
-                onFocus={() => setSelectedRowId(row.id)} onClick={() => setSelectedRowId(row.id)}>
-                <span className="desk-line-number" aria-hidden="true">{lineNumbers.get(row.id)}</span>
-                <strong className="desk-line-label">{productName(row)}</strong>
-                <span className={result.status ? 'desk-dot done' : 'desk-dot'} aria-hidden="true">{result.status && <Check size={11} />}</span>
+  function removeMiss(row: ChecklistRow) {
+    const entry = result(row)
+    if (readOnly || busy || entry.status !== 'miss') return
+    onUpdateResult(run.id, row.id, {...entry, status:'', count:null})
+    setFeedback('Line ' + lineNumbers.get(row.id) + ' · ' + row.item + ' returned to unchecked.')
+    search.current?.focus()
+  }
+  const notesButton = (row: ChecklistRow) => <button type="button" className="desk-notes-btn"
+    aria-label={'Notes for ' + row.item} onClick={() => select(row, 'notes')}>
+    <MessageSquare size={13} aria-hidden="true" />Notes{result(row).note && <span aria-label="has note">•</span>}</button>
+  return <div className="desk-columns" onKeyDown={itemKeys}>
+    <nav className="desk-index" aria-label="Paper list">
+      <header><h3>Find a missed item</h3></header>
+      <div className="desk-search-tools"><label className="desk-search-label"><span>Item name or printed line</span>
+        <span className="desk-search-box"><Search size={17} aria-hidden="true" />
+          <input ref={search} type="search" value={query} autoComplete="off" placeholder="Search by item or line number"
+            onKeyDown={searchKeys} onChange={event => {setQuery(event.currentTarget.value);setHighlight('');setPage(0);setFeedback('')}} />
+        </span></label>
+        <div className="desk-filter-bar">{!readOnly && <label><input type="checkbox" checked={showAll}
+          onChange={event => {setShowAll(event.currentTarget.checked);setPage(0);setHighlight('')}} />Show all lines</label>}
+          {verify && <button type="button" className="desk-link" onClick={() => navigate(verify,'detail')}>Go to Verify Stock</button>}
+          <button type="button" className="desk-link desk-jump-misses" onClick={() => {missedPanel.current?.focus();missedPanel.current?.scrollIntoView?.({block:'start'})}}>View marked lines{!readOnly && ' & bulk actions'}</button></div>
+        {part === handoffPart && run.handoffNotes.map((note,index) => <p className="desk-incoming" key={index}><b>Handoff note</b> · {note}</p>)}
+      </div>
+      <div className="desk-results">
+        {visible.map((row, i) => {
+          const entry = result(row)
+          const previous = visible[i - 1]
+          const number = lineNumbers.get(row.id)
+          return <Fragment key={row.id}>
+            {previous?.section !== row.section && <h4 className="desk-group-title">{title(row)}</h4>}
+            {row.section !== 'regular' && row.unchecked && (!previous?.unchecked || previous.section !== row.section) && <div className="desk-unchecked">Previously unchecked</div>}
+            <div className={'desk-search-row' + (highlight === row.id ? ' desk-highlighted' : '')}>
+              <button type="button" ref={node => {if (node) lineButtons.current.set(row.id,node);else lineButtons.current.delete(row.id)}}
+                data-row-id={row.id} className="desk-index-line" aria-pressed={active?.id === row.id}
+                aria-label={'Line ' + number + ', ' + row.item + ', ' + resultTitles[entry.status]}
+                onFocus={() => setSelected(row.id)} onClick={() => select(row,'detail')}>
+                <span className="desk-line-number">{number}</span><span className="desk-label-wrap"><strong className="desk-line-label">{productName(row)}</strong>
+                  {row.section !== 'verify' && <small>Pull {formatQuantity(row.qtyToPull)}{!entry.status && entry.count !== null && ' · Count entered: ' + formatQuantity(entry.count)}</small>}</span>
+                {entry.status && <Check className="desk-line-done" size={13} aria-hidden="true" />}
               </button>
-            </Fragment>
-          })}
-        </section>)}</div>
-      </nav>
-      <section className="desk-inspector" aria-label="Selected item entry">
-        <header><h3>Item entry</h3>{active && <><span>Item {ordinal + 1} of {ordered.length}</span>
-          <button type="button" className="desk-arrow" aria-label="Previous item" aria-keyshortcuts="ArrowUp" title="Previous item (↑)" disabled={ordinal === 0} onClick={() => navigate(ordinal - 1)}><ChevronLeft size={17} /></button>
-          <button type="button" className="desk-arrow" aria-label="Next item" aria-keyshortcuts="ArrowDown" title="Next item (↓)" disabled={ordinal + 1 >= ordered.length} onClick={() => navigate(ordinal + 1)}><ChevronRight size={17} /></button></>}</header>
-        {active ? <div className="desk-inspector-body">
-          <p className="desk-section-label">{titleFor(active.section)}</p><h4>{active.item}</h4>
+              <div className="desk-row-actions">{!readOnly && canBulkFind(row,entry) && <button type="button" className="desk-miss-btn"
+                aria-label={'Mark ' + row.item + ' not found'} disabled={busy} onClick={() => markMiss(row)}>Not found</button>}
+                {notesButton(row)}</div>
+            </div>
+          </Fragment>
+        })}
+        {!visible.length && <p className="desk-empty">{text ? 'No matching lines in this part.' : 'No unchecked lines in this part.'}</p>}
+      </div>
+      <div className="desk-page"><span>{matches.length ? (currentPage * pageSize + 1) + '–' + (currentPage * pageSize + visible.length) + ' of ' + matches.length + ' lines' : '0 lines'}</span>
+        {matches.length > pageSize && <div><button type="button" aria-label="Previous page" disabled={!currentPage} onClick={() => {setPage(currentPage - 1);setHighlight('')}}><ChevronLeft size={15} /></button>
+          <button type="button" aria-label="Next page" disabled={(currentPage + 1) * pageSize >= matches.length} onClick={() => {setPage(currentPage + 1);setHighlight('')}}><ChevronRight size={15} /></button></div>}</div>
+      <p className="desk-key-help">Search with a title or a printed line. <kbd>↑</kbd> <kbd>↓</kbd> select a match. <kbd>Enter</kbd> marks it not found.</p>
+    </nav>
+    <div className="desk-side">
+      <section className="desk-missed" ref={missedPanel} tabIndex={-1} aria-label="Marked not found"><header><h3>Marked not found</h3><span>{missed.length}</span></header>
+        {!readOnly && <div className="desk-bulk"><button className="primary-button" type="button" disabled={busy || !openPulls.length}
+          onClick={() => onMarkRemainingFound(run.id,part)}>Mark remaining found ({openPulls.length})</button>
+          <p>Applies to all unchecked pulls in this part, across every page. Enter Verify Stock and partial counts individually.</p>
+          {canUndoBulkFound(run,part) && <button className="desk-link" type="button" disabled={busy} onClick={() => onUndoBulkFound(run.id,part)}>Undo bulk found</button>}</div>}
+        {missed.length ? <div className="desk-missed-list">{missed.slice(currentMissedPage * pageSize,(currentMissedPage + 1) * pageSize).map(row =>
+          <div className="desk-missed-row" key={row.id}><span className="desk-line-number">{lineNumbers.get(row.id)}</span><div>
+            <button className="desk-missed-name" type="button" onClick={() => select(row,'detail')}>{productName(row)}</button>
+            <small>Pull {formatQuantity(row.qtyToPull)}</small></div>
+            <div className="desk-row-actions">{!readOnly && <button type="button" className="desk-link" aria-label={'Remove ' + row.item + ' from not found'}
+              disabled={busy} onClick={() => removeMiss(row)}>Remove</button>}{notesButton(row)}</div></div>)}</div> :
+          <p className="desk-empty">No lines marked not found in this part.</p>}
+        {missed.length > pageSize && <div className="desk-page"><span>Page {currentMissedPage + 1} of {Math.ceil(missed.length / pageSize)}</span>
+          <div><button type="button" aria-label="Previous missed page" disabled={!currentMissedPage} onClick={() => setMissedPage(currentMissedPage - 1)}><ChevronLeft size={15} /></button>
+            <button type="button" aria-label="Next missed page" disabled={(currentMissedPage + 1) * pageSize >= missed.length} onClick={() => setMissedPage(currentMissedPage + 1)}><ChevronRight size={15}/></button></div></div>}
+      </section>
+      {active && <section className="desk-inspector" ref={inspector} tabIndex={-1} aria-label="Selected item entry">
+        <header><h3>Item entry</h3><span>Line {lineNumbers.get(active.id)}</span>
+          <button type="button" className="desk-arrow" aria-label="Previous item" aria-keyshortcuts="ArrowUp" disabled={ordinal === 0} onClick={() => select(ordered[ordinal - 1], 'detail')}><ChevronLeft size={15} /></button>
+          <button type="button" className="desk-arrow" aria-label="Next item" aria-keyshortcuts="ArrowDown" disabled={ordinal + 1 >= ordered.length} onClick={() => select(ordered[ordinal + 1], 'detail')}><ChevronRight size={15} /></button>
+          <button type="button" className="desk-arrow" aria-label="Close item entry" onClick={() => {setSelected('');search.current?.focus()}}><X size={15} /></button></header>
+        <div className="desk-inspector-body"><p className="desk-section-label">{title(active)}</p><h4>{active.item}</h4>
           <div className="desk-quantities">{active.section !== 'verify' && <span>Qty to pull <strong>{formatQuantity(active.qtyToPull)}</strong></span>}
-            <span>Current stock <strong>{formatQuantity(active.currentStock)}{active.originalStock !== undefined && ` (${formatQuantity(active.originalStock)})`}</strong></span></div>
+            <span>Current stock <strong>{formatQuantity(active.currentStock)}{active.originalStock !== undefined && ' (' + formatQuantity(active.originalStock) + ')'}</strong></span></div>
           {active.detail && <p className="desk-context">{active.detail}</p>}
           {active.note && <p className="desk-context"><b>Prior note</b> · {active.note}</p>}
           {active.unchecked && <p className="desk-context">Unchecked on the prior sheet</p>}
-          <ItemEntry key={active.id} row={active} entry={run.results[active.id] ?? blank} readOnly={readOnly} busy={busy}
-            update={result => onUpdateResult(run.id, active.id, result)} />
-          {ordered.length > 1 && <p className="desk-key-help"><kbd>Tab</kbd> Next list line · <kbd aria-label="Up arrow">↑</kbd> <kbd aria-label="Down arrow">↓</kbd> Move between items</p>}
-        </div> : <p className="desk-hint">This part has no checklist items.</p>}
-      </section>
+          <ItemEntry key={active.id} row={active} entry={result(active)} readOnly={readOnly} busy={busy}
+            update={value => onUpdateResult(run.id,active.id,value)} />
+        </div></section>}
     </div>
+    <p className="sr-only" role="status">{feedback}</p>
+  </div>
+}
+
+function RunDesk({ run, onNote, onFinish, ...actions }: Pick<Props, 'onUpdateResult' | 'onNote' | 'onFinish' |
+  'onMarkRemainingFound' | 'onUndoBulkFound' | 'busy'> & { run: ChecklistRun }) {
+  const [part, setPart] = useState(run.rows.find(row => !run.results[row.id]?.status)?.part ?? 1)
+  const entered = run.rows.filter(row => run.results[row.id]?.status).length
+  const readOnly = run.closed || run.consumed
+  return <>
+    <div className="desk-progress">
+      {run.parts > 1 ? <label>Printed part<select value={part} onChange={event => setPart(Number(event.currentTarget.value))}>
+        {Array.from({ length: run.parts }, (_, index) => <option key={index} value={index + 1}>Part {index + 1} of {run.parts}</option>)}</select></label>
+        : <span>Part 1 of 1</span>}
+      <div><progress value={entered} max={run.rows.length || 1} aria-label="Checklist progress" />
+        <span aria-live="polite"><TextStateSwap>{entered + ' of ' + run.rows.length + ' entered'}</TextStateSwap></span></div>
+    </div>
+    <PaperPart key={part} run={run} part={part} {...actions} />
     <div className="desk-bottom">
       {readOnly ? run.note && <p className="desk-context">Handoff note · {run.note}</p>
-        : <HandoffNote value={run.note} onChange={value => onNote(run.id, value)} disabled={busy} />}
+        : <HandoffNote value={run.note} onChange={value => onNote(run.id, value)} disabled={actions.busy} />}
       {readOnly ? <strong className="desk-finished">Checklist finished</strong> :
-        <button className="primary-button" type="button" disabled={busy || !run.rows.length || entered !== run.rows.length} onClick={() => onFinish(run.id)}>Finish checklist</button>}
+        <button className="primary-button" type="button" disabled={actions.busy || !run.rows.length || entered !== run.rows.length} onClick={() => onFinish(run.id)}>Finish checklist</button>}
     </div>
     {run.rows.some(row => row.age > 0) && <p className="desk-footnote">The subscript after an item name counts regular lists carried forward.</p>}
   </>

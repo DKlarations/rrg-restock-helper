@@ -19,7 +19,7 @@ const row = shape({
   key: text, item: text, categories: strings, categoryLabel: text, currentStock: nullableNumber,
   originalStock: optional(number), qtySold: number, qtyToPull: number, firstSeen: number, isMiscOrSingle: bool,
   issue: optional(oneOf('zero-stock','negative-stock','not-found')), id: text, section: oneOf('regular','follow','verify'),
-  age: natural, unchecked: bool, detail: text, note: text, part: natural,
+  age: natural, unchecked: bool, detail: text, note: text, part: optional(natural),
 })
 const settings = shape({
   includeMiscAndSingles: bool, showCategoryHeadings: bool, printVerifyStock: optional(bool), splitReport: bool,
@@ -28,13 +28,14 @@ const settings = shape({
 })
 const result = shape({
   status: oneOf('','found','miss','skip','partial-check','partial-out','out','verify-found','recheck','retired'),
-  count: nullableNumber, note: text, reason: optional(text), autoUnchecked: optional(bool),
+  count: nullableNumber, note: text, reason: optional(text), autoUnchecked: optional(bool), bulkFoundId: optional(validId),
 })
 const repeatContext = shape({runNumber: natural, generatedAt: text, handledFileNames: strings})
 const repeatError = shape({key: text, item: text, latest: number, handled: number, additional: number, error: optional(text)})
 export const validRun = shape({
   id: validId, kind: oneOf('regular', 'additional'), printedAt: text, rows: arrayOf(row), parts: natural,
   handoffNotes: strings, results: value => record(value) && Object.values(value).every(result),
+  lastBulkFound: optional(value => record(value) && Object.entries(value).every(([part, id]) => /^[1-9]\d*$/.test(part) && validId(id))),
   note: text, closed: bool, consumed: bool, settings, inventoryFileName: text, salesFileNames: strings,
   repeatContext: value => value === null || repeatContext(value), repeatErrors: arrayOf(repeatError),
 })

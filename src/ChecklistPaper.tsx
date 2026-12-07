@@ -85,13 +85,18 @@ export default function ChecklistPaper({ run }: { run: ChecklistRun }) {
     <div className="report-summary-strip"><span><strong>{stockRows.length}</strong> items</span>
       <span><strong>{formatQuantity(stockRows.reduce((sum, item) => sum + item.qtyToPull, 0))}</strong> units to pull</span>
       <span><strong>{new Set(stockRows.map(row => row.categoryLabel)).size}</strong> sections</span></div>
+    {!run.rows.length && !run.handoffNotes.length && <div className="empty-report">{additional && !run.repeatErrors.length
+      ? 'No additional sales to restock.' : 'No in-stock restock items remain with the current settings.'}</div>}
     {Array.from({ length:run.parts }, (_, i) => {
       const number = i + 1
       const { groups: [regular, follow, verify], lineNumbers } = checklistPartLines(run.rows, number)
       const notes = number === handoffPart ? run.handoffNotes : []
       const work = regular.length + follow.length + verify.length * 3
       const headings = run.settings.showCategoryHeadings
-      return <section className={split ? 'split-report-part' : 'report-part'} key={number}>
+      const digits = String(lineNumbers.size).length
+      // Size long IDs in points so the smaller table header shares the same column width.
+      const lineStyle = digits > 3 ? { '--paper-line-width': `${digits * .67 * run.settings.printFontSize}pt` } as CSSProperties : undefined
+      return <section className={split ? 'split-report-part' : 'report-part'} key={number} style={lineStyle}>
         {split && <div className="split-part-heading"><strong>{additional ? 'ADDITIONAL RESTOCK' : 'RESTOCK'} PART {number} OF {run.parts}</strong>
           <span>{regular.length + follow.length} restock · {verify.length} verify · {work} work unit{work === 1 ? '' : 's'}</span></div>}
         {split && number > 1 && <p className="paper-continuation">{date}</p>}
@@ -102,14 +107,14 @@ export default function ChecklistPaper({ run }: { run: ChecklistRun }) {
         {(follow.length > 0 || notes.length > 0) && <section className="paper-follow-section">
           <h3>Restock Follow-Up</h3>{notes.map((note,index) => <p className="paper-handoff" key={index}><b>Handoff ·</b> {note}</p>)}
           {follow.length > 0 && <SectionRows rows={follow} headings={headings} lineNumbers={lineNumbers} />}</section>}
-        {verify.length > 0 && <section className={`verify-section${split ? ' packet-verify-section' : ''}`}>
-          <div className="verify-heading"><AlertTriangle size={20} aria-hidden="true" /><div><h3>VERIFY STOCK</h3>
-            <p>Check the physical stock and record what you find.</p></div></div>
-          <SectionRows rows={verify} headings={headings} lineNumbers={lineNumbers} /></section>}
+        <section className={`verify-section${split ? ' packet-verify-section' : ''}${verify.length ? '' : ' verify-empty'}`}>
+          <div className="verify-heading">{verify.length > 0 && <AlertTriangle size={20} aria-hidden="true" />}<div><h3>VERIFY STOCK</h3>
+            <p>{verify.length ? 'Check the physical stock and record what you find.'
+              : split ? 'No items to verify in this part.' : 'No items to verify.'}</p></div></div>
+          {verify.length > 0 && <SectionRows rows={verify} headings={headings} lineNumbers={lineNumbers} />}
+        </section>
       </section>
     })}
-    {!run.rows.length && !run.handoffNotes.length && <div className="empty-report">{additional && !run.repeatErrors.length
-      ? 'No additional sales to restock.' : 'No in-stock restock items remain with the current settings.'}</div>}
     {run.repeatErrors.length > 0 && <RepeatErrors comparisons={run.repeatErrors} printable />}
     <footer className="print-footer">Generated with {run.inventoryFileName}</footer>
   </section>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DeskConflict, loadDesk, saveDesk } from './lib/checklistStorage'
+import { canBulkFind, markChecklistPullsFound, undoChecklistPullsFound } from './lib/checklist'
 import type { ChecklistResult, ChecklistRun } from './lib/checklistTypes'
 
 type Snapshot = Awaited<ReturnType<typeof loadDesk>>
@@ -23,7 +24,7 @@ function containsBatch(before: ChecklistRun[], desired: ChecklistRun[], latest: 
       const last = current.results[rowId] ?? empty
       if (value === first) return true
       if (outcome(value) !== outcome(first) && outcome(value) !== outcome(last)) return false
-      return (['note', 'reason'] as const).every(key =>
+      return (['note', 'reason', 'bulkFoundId'] as const).every(key =>
         value[key] === first[key] || value[key] === last[key])
     })
   })
@@ -146,17 +147,21 @@ export default function useChecklistDesk() {
   }
   function updateResult(runId: string, rowId: string, value: ChecklistResult) {
     const run = projected.current.find(item => item.id === runId)
-    if (!run || run.closed) return
+    if (!run || run.closed || run.consumed) return
     const before = run.results[rowId] ?? empty
     const rowName = run.rows.find(row => row.id === rowId)?.item ?? 'this item'
+    // A worker can explicitly confirm the same full count after an automatic mark.
+    // Edits to just the note or reason keep that automatic mark undoable.
+    const confirmedAgain = before.bulkFoundId && before.note === value.note && before.reason === value.reason
     edit(history => history.map(item => {
       if (item.id !== runId) return item
-      if (item.closed) return conflict('this closed checklist')
+      if (item.closed || item.consumed) return conflict('this closed checklist')
       const current = item.results[rowId] ?? empty
       const result = { ...current }
-      if (outcome(before) !== outcome(value)) {
+      if (outcome(before) !== outcome(value) || confirmedAgain) {
         if (outcome(current) !== outcome(before) && outcome(current) !== outcome(value)) return conflict(rowName)
         Object.assign(result, { status: value.status, count: value.count, autoUnchecked: value.autoUnchecked })
+        delete result.bulkFoundId
       }
       for (const key of ['note', 'reason'] as const) {
         if (before[key] === value[key]) continue
@@ -174,18 +179,40 @@ export default function useChecklistDesk() {
       return { ...item, note }
     }))
   }
-  async function transact(change: (history: ChecklistRun[]) => ChecklistRun[] | null) {
+  async function transact(
+    change: (history: ChecklistRun[]) => ChecklistRun[] | null,
+    alreadyApplied?: (history: ChecklistRun[]) => boolean,
+  ) {
     if (locked.current) return false
     locked.current = true
     setWorking(true)
     try {
       await flush()
-      const latest = await loadDesk()
-      accept(latest)
-      const updated = change(latest.runs)
-      if (updated === null) return false
-      const next = await saveDesk(latest.revision, updated)
-      accept(next)
+      for (let retries = 0; ; retries++) {
+        const latest = await loadDesk()
+        accept(latest)
+        if (alreadyApplied?.(latest.runs)) break
+        const updated = change(latest.runs)
+        if (updated === null) return false
+        try {
+          accept(await saveDesk(latest.revision, updated))
+          break
+        } catch (problem) {
+          // Only replay actions with an identifiable, idempotent effect. Printing
+          // and finishing retain their existing explicit conflict handling.
+          if (!alreadyApplied) throw problem
+          if (problem instanceof DeskConflict) {
+            if (retries < 3) continue
+            throw problem
+          }
+          // A write can commit before its response is lost. Read back its mark
+          // so a retry cannot run a second bulk operation against changed rows.
+          const remote = await loadDesk()
+          accept(remote)
+          if (!alreadyApplied(remote.runs)) throw problem
+          break
+        }
+      }
       setError('')
       setConflicted(false)
       return true
@@ -199,6 +226,32 @@ export default function useChecklistDesk() {
       locked.current = false
       setWorking(false)
     }
+  }
+  function changeRun(runId: string, change: (run: ChecklistRun) => ChecklistRun, applied: (run: ChecklistRun) => boolean) {
+    return transact(history => {
+      const run = history.find(item => item.id === runId)
+      if (!run) return null
+      const next = change(run)
+      return next === run ? null : history.map(item => item === run ? next : item)
+    }, history => history.some(run => run.id === runId && applied(run)))
+  }
+  async function markRemainingFound(runId: string, part: number) {
+    const run = projected.current.find(item => item.id === runId)
+    if (!run || run.closed || run.consumed || conflicted) return false
+    // Honor the scope the worker saw at click time, then reevaluate those IDs
+    // on each shared revision so concurrent answers and count drafts win.
+    const ids = new Set(run.rows.filter(row => (row.part ?? 1) === part && canBulkFind(row, run.results[row.id])).map(row => row.id))
+    if (!ids.size) return false
+    const batch = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+    return changeRun(runId, latest => markChecklistPullsFound(latest, part, ids, batch),
+      latest => latest.lastBulkFound?.[part] === batch || Object.values(latest.results).some(result => result.bulkFoundId === batch))
+  }
+  async function undoBulkFound(runId: string, part: number) {
+    const run = projected.current.find(item => item.id === runId)
+    const batch = run?.lastBulkFound?.[part]
+    if (!run || run.closed || run.consumed || !batch || conflicted) return false
+    return changeRun(runId, latest => undoChecklistPullsFound(latest, part, batch),
+      latest => latest.lastBulkFound?.[part] !== batch && !Object.values(latest.results).some(result => result.bulkFoundId === batch))
   }
   async function retry() {
     if (conflicted) {
@@ -215,5 +268,5 @@ export default function useChecklistDesk() {
       await flush().catch(() => {})
     } else await reload()
   }
-  return { runs, ready, saving, working, error, conflicted, retry, updateResult, updateNote, transact }
+  return { runs, ready, saving, working, error, conflicted, retry, updateResult, updateNote, transact, markRemainingFound, undoBulkFound }
 }

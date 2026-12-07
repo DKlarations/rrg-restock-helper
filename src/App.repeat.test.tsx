@@ -149,6 +149,51 @@ class CapturedWorker {
 }
 
 describe('shared Soft checklists', () => {
+  it('uses the selected saved Soft sheet for browser Print and keeps an unissued report behind the first-print step', async () => {
+    const first = render(<App />)
+    const nativePrint = (container: HTMLElement) => {
+      act(() => { window.dispatchEvent(new Event('beforeprint')) })
+      const paper = container.querySelector<HTMLElement>('.checklist-print-only')!
+      const verifyItems = Array.from(paper.querySelectorAll('.verify-section .report-item-name'), cell => cell.textContent)
+      act(() => { window.dispatchEvent(new Event('afterprint')) })
+      return verifyItems
+    }
+    await upload(inventoryInput(first.container), file('inventory.csv', inventoryText))
+    await latest(first.container, 'morning.csv', { 'Black sleeves': 2, 'Zero stock': 1 })
+    await process(first.container)
+    expect(nativePrint(first.container)).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Print Restock List' }))
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(1))
+    expect(nativePrint(first.container)).toEqual(['Zero stock'])
+    expect(shared.revision).toBe(1)
+    first.unmount()
+
+    const original = shared.runs[0]
+    const later = structuredClone(original)
+    later.id = 'newer-saved-run'
+    later.printedAt = new Date(Date.parse(original.printedAt) + 60_000).toISOString()
+    later.rows.find(row => row.section === 'verify')!.item = 'Later stock check'
+    shared.runs.push(later)
+    const saved = structuredClone(shared)
+
+    const reopened = render(<App />)
+    const picker = await screen.findByRole('combobox', { name: 'Printed run' })
+    expect(nativePrint(reopened.container)).toEqual(['Later stock check'])
+    fireEvent.change(picker, { target: { value: original.id } })
+    expect(nativePrint(reopened.container)).toEqual(['Zero stock'])
+
+    fireEvent.click(screen.getByRole('tab', { name: /Hard/i }))
+    expect(nativePrint(reopened.container)).toEqual([])
+    fireEvent.click(screen.getByRole('tab', { name: /Soft/i }))
+    await upload(inventoryInput(reopened.container), file('latest-inventory.csv', inventoryText))
+    await latest(reopened.container, 'fresh.csv', { 'Negative stock': 2 })
+    await process(reopened.container)
+    expect(nativePrint(reopened.container)).toEqual([])
+    expect(reopened.container.querySelector('.checklist-print-only')?.textContent).toContain('Use Print Restock List')
+    expect(window.print).toHaveBeenCalledTimes(1)
+    expect(shared).toEqual(saved)
+  })
+
   it('opens the saved checklist on a fresh app visit and shows print settings only for an active report', async () => {
     const first = render(<App />)
     expect(screen.getByText('Report & Print Settings').closest('[hidden]')).toBeTruthy()
@@ -160,6 +205,7 @@ describe('shared Soft checklists', () => {
     fireEvent.click(settings)
     await screen.findByRole('checkbox', {name:/Print Category Headings/})
     fireEvent.click(screen.getByRole('button', {name:'Print Restock List'}))
+    fireEvent.click(await screen.findByRole('button', {name:'Notes for Black sleeves'}))
     const notes = await screen.findByRole('textbox', {name:'Notes'})
     fireEvent.change(notes, {target:{value:'Checked the display case'}})
     await waitFor(() => expect(Object.values(shared.runs[0].results).some(row => row.note === 'Checked the display case')).toBe(true))
@@ -167,6 +213,7 @@ describe('shared Soft checklists', () => {
     localStorage.clear()
 
     render(<App />)
+    fireEvent.click(await screen.findByRole('button', {name:'Notes for Black sleeves'}))
     const reopened = await screen.findByRole('textbox', {name:'Notes'}) as HTMLTextAreaElement
     expect(reopened.value).toBe('Checked the display case')
     expect(screen.getByRole('button', {name:'Reprint'})).toBeTruthy()
@@ -184,7 +231,7 @@ describe('optional additional Soft restocks', () => {
     await waitFor(() => expect(window.print).toHaveBeenCalledTimes(1))
     const firstId = shared.runs[0].id
     const desk = screen.getByRole('region', { name: 'Checklist Confirmation' })
-    fireEvent.click(within(desk).getByRole('button', { name: 'Not found' }))
+    fireEvent.click(within(desk).getByRole('button', { name: 'Mark Black sleeves not found' }))
     fireEvent.click(within(desk).getByRole('button', { name: 'Reprint' }))
     await waitFor(() => expect(window.print).toHaveBeenCalledTimes(2))
     expect(shared.runs.map(run => run.id)).toEqual([firstId])

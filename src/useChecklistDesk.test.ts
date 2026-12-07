@@ -102,3 +102,67 @@ it('recognizes saved keystrokes after a lost response and keeps later edits', as
   expect(desk.current.runs[0].results.Catan.status).toBe('miss')
   expect(shared.runs[0].note).toBe('ABC')
 })
+
+it('flushes local notes then atomically rebases a bulk mark over a competing result', async () => {
+  const desk = await open()
+  act(() => desk.current.updateResult('run','Azul',{status:'',count:null,note:'Check upstairs'}))
+  let raced = false
+  vi.mocked(saveDesk).mockImplementation(async (revision, runs) => {
+    if (runs[0].lastBulkFound && !raced) {
+      raced = true
+      otherDevice({results:{...shared.runs[0].results,Catan:missing}})
+    }
+    return write(revision, runs)
+  })
+  await act(async () => { expect(await desk.current.markRemainingFound('run',1)).toBe(true) })
+  const batch = shared.runs[0].lastBulkFound?.[1]
+  expect(batch).toBeTruthy()
+  expect(shared.runs[0].results).toEqual({
+    Azul:{status:'found',count:2,note:'Check upstairs',bulkFoundId:batch}, Catan:missing,
+  })
+  const revision = shared.revision
+  await act(async () => { expect(await desk.current.markRemainingFound('run',1)).toBe(false) })
+  expect(shared.revision).toBe(revision)
+})
+
+it('recognizes a committed bulk write and undo after lost replies, including notes added after marking', async () => {
+  const desk = await open()
+  const loseReply = async (revision: number, runs: ChecklistRun[]) => {
+    write(revision, runs)
+    throw new Error('Response lost')
+  }
+  vi.mocked(saveDesk).mockImplementationOnce(loseReply)
+  await act(async () => { expect(await desk.current.markRemainingFound('run',1)).toBe(true) })
+  expect(shared.revision).toBe(2)
+  expect(desk.current.error).toBe('')
+  cleanup()
+  const reopened = await open()
+  act(() => {
+    // A human explicitly confirms Azul and only adds a note on Catan.
+    reopened.current.updateResult('run','Azul',found)
+    reopened.current.updateResult('run','Catan',{...reopened.current.runs[0].results.Catan,note:'New shelf note'})
+  })
+  await waitFor(() => expect(reopened.current.saving).toBe(false))
+  expect(shared.runs[0].results.Azul.bulkFoundId).toBeUndefined()
+  expect(shared.runs[0].results.Catan.bulkFoundId).toBeTruthy()
+  vi.mocked(saveDesk).mockImplementationOnce(loseReply)
+  await act(async () => { expect(await reopened.current.undoBulkFound('run',1)).toBe(true) })
+  expect(shared.runs[0].results).toEqual({Azul:found,Catan:{status:'',count:null,note:'New shelf note'}})
+  expect(reopened.current.error).toBe('')
+  expect(shared.revision).toBe(4)
+})
+
+it('never expands a displayed bulk selection or undoes a newer bulk action from another computer', async () => {
+  shared.runs[0].results.Catan = missing
+  const desk = await open()
+  otherDevice({results:{}})
+  await act(async () => { expect(await desk.current.markRemainingFound('run',1)).toBe(true) })
+  expect(Object.keys(shared.runs[0].results)).toEqual(['Azul'])
+  otherDevice({lastBulkFound:{1:'newer'},results:{
+    ...shared.runs[0].results,Catan:{...found,bulkFoundId:'newer'},
+  }})
+  const revision = shared.revision
+  await act(async () => { expect(await desk.current.undoBulkFound('run',1)).toBe(false) })
+  expect(shared.runs[0].results.Catan.bulkFoundId).toBe('newer')
+  expect(shared.revision).toBe(revision)
+})

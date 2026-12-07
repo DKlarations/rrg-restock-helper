@@ -24,6 +24,48 @@ export function formatChecklistTimestamp(timestamp: string): string {
   return Number.isNaN(date.getTime()) ? 'Time unavailable' : storeTime.format(date)
 }
 
+export function canBulkFind(row: ChecklistRow, result?: ChecklistResult): boolean {
+  return row.section !== 'verify' && !result?.status && result?.count == null
+}
+
+function markedByBatch(run: ChecklistRun, row: ChecklistRow, part: number, batch: string): boolean {
+  const result = run.results[row.id]
+  return (row.part ?? 1) === part && row.section !== 'verify' &&
+    result?.status === 'found' && result.bulkFoundId === batch && result.count === row.qtyToPull
+}
+
+export function canUndoBulkFound(run: ChecklistRun, part: number): boolean {
+  const batch = run.lastBulkFound?.[part]
+  return !run.closed && !run.consumed && !!batch && run.rows.some(row => markedByBatch(run, row, part, batch))
+}
+
+export function markChecklistPullsFound(run: ChecklistRun, part: number, ids: ReadonlySet<string>, batch: string): ChecklistRun {
+  if (run.closed || run.consumed || run.lastBulkFound?.[part] === batch) return run
+  const eligible = run.rows.filter(row => (row.part ?? 1) === part && ids.has(row.id) && canBulkFind(row, run.results[row.id]))
+  if (!eligible.length) return run
+  const results = { ...run.results }
+  for (const row of eligible) {
+    const original = results[row.id]
+    results[row.id] = { ...original, note: original?.note ?? '', status: 'found', count: row.qtyToPull, bulkFoundId: batch }
+  }
+  return { ...run, results, lastBulkFound: { ...run.lastBulkFound, [part]: batch } }
+}
+
+export function undoChecklistPullsFound(run: ChecklistRun, part: number, batch: string): ChecklistRun {
+  if (run.closed || run.consumed || run.lastBulkFound?.[part] !== batch) return run
+  const results = { ...run.results }
+  for (const row of run.rows) {
+    if (!markedByBatch(run, row, part, batch)) continue
+    const restored = { ...results[row.id], status: '' as const, count: null }
+    delete restored.bulkFoundId
+    if (restored.note || restored.reason || restored.autoUnchecked) results[row.id] = restored
+    else delete results[row.id]
+  }
+  const lastBulkFound = { ...run.lastBulkFound }
+  delete lastBulkFound[part]
+  return { ...run, results, lastBulkFound }
+}
+
 // Finishing an unfinished packet must preserve a partial count and its note.
 function carriedResult(row: ChecklistRow, entry?: ChecklistResult): ChecklistResult {
   if (entry?.status) return entry

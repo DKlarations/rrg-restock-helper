@@ -857,7 +857,7 @@ function App() {
       </main>
 
       <footer className="site-footer no-print">
-        <span>Updated: 12.03.2026</span>
+        <span>Updated: 12.06.2026</span>
         <span>As always, let me know if you have any issues or ideas with this -Derek</span>
       </footer>
     </div>

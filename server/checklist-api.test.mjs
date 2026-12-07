@@ -42,6 +42,20 @@ describe('shared checklist API', () => {
     expect(await read('?run=morning&version=1')).toEqual(packet)
   })
 
+  it('persists per-part bulk undo and note-only edits with the same atomic revision check as other checklist edits', async () => {
+    const legacyRow = {...packet.rows[0]}
+    delete legacyRow.part
+    const before = {...packet,rows:[legacyRow],results:{'regular-1':{status:'',count:null,note:'Try upstairs'}}}
+    expect((await save({revision:0,ids:[packet.id],changes:[before]})).status).toBe(200)
+    const marked = {...before,lastBulkFound:{1:'batch-a'},results:{'regular-1':{status:'found',count:2,note:'Try upstairs',bulkFoundId:'batch-a'}}}
+    expect((await save({revision:1,ids:[packet.id],changes:[marked]})).status).toBe(200)
+    expect((await save({revision:1,ids:[packet.id],changes:[before]})).status).toBe(409)
+    expect(await read('?run=morning&version=2')).toEqual(marked)
+    for (const invalid of [{...marked,lastBulkFound:{zero:'batch-a'}}, {...marked,results:{'regular-1':{...marked.results['regular-1'],bulkFoundId:['batch-a']}}}]) {
+      expect((await save({revision:2,ids:[packet.id],changes:[invalid]})).status).toBe(400)
+    }
+  })
+
   it('keeps legacy private rows separate and prevents an old tab from publishing a queued private edit', async () => {
     const token = 'ab'.repeat(32)
     const privateDesk = createHash('sha256').update(token).digest('hex')

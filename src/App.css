@@ -1159,7 +1159,8 @@ main {
     page-break-before: always;
   }
 
-  .packet-verify-section {
+  .packet-verify-section,
+  .verify-empty {
     margin-top: 0.12in;
     break-before: auto;
     page-break-before: auto;

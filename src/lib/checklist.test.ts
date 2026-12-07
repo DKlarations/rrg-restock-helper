@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildChecklistRun, formatChecklistTimestamp, startChecklistRun } from './checklist'
+import { buildChecklistRun, canBulkFind, canUndoBulkFound, formatChecklistTimestamp, markChecklistPullsFound, startChecklistRun, undoChecklistPullsFound } from './checklist'
 import type { ChecklistResult, ChecklistRun } from './checklistTypes'
 import { applyReportSettings, buildBaseReport, DEFAULT_SETTINGS, splitReportIntoParts, type ReportSettings } from './restock'
 
@@ -22,6 +22,43 @@ function setResult(run: ChecklistRun, item: string, status: ChecklistResult['sta
 }
 
 describe('stored Soft restock checklists', () => {
+  it('bulk marks only empty pulls in one part, preserves note-only entries, and keeps verify and partially entered counts intact', () => {
+    const names = ['Legacy','Follow','Not found','Skipped','Partial','Zero draft','Count draft','Verify','Other part']
+    const run = buildChecklistRun(makeReport(names.map(name => name + ',3'), names.map(name => 'Games >> ' + name + ',8')),
+      DEFAULT_SETTINGS, null, [], 'morning', morning)
+    const row = (name: string) => run.rows.find(item => item.item === name)!
+    Reflect.deleteProperty(row('Legacy'), 'part')
+    row('Follow').section = 'follow'
+    row('Verify').section = 'verify'
+    row('Other part').part = run.parts = 2
+    setResult(run, 'Follow', '', null, 'Checked the front display.')
+    setResult(run, 'Not found', 'miss', 0)
+    setResult(run, 'Skipped', 'skip')
+    setResult(run, 'Partial', 'partial-check', 1)
+    setResult(run, 'Zero draft', '', 0)
+    setResult(run, 'Count draft', '', 1)
+    const ids = new Set(run.rows.map(item => item.id))
+    const marked = markChecklistPullsFound(run, 1, ids, 'first')
+    const markedAgain = markChecklistPullsFound(marked, 1, ids, 'first')
+    expect(markedAgain).toBe(marked)
+    expect(marked.results).toEqual({
+      ...run.results,
+      [row('Legacy').id]: {status:'found',count:3,note:'',bulkFoundId:'first'},
+      [row('Follow').id]: {status:'found',count:3,note:'Checked the front display.',bulkFoundId:'first'},
+    })
+    expect(canBulkFind(row('Other part'), marked.results[row('Other part').id])).toBe(true)
+    expect(canUndoBulkFound(marked, 1)).toBe(true)
+    expect(canUndoBulkFound(marked, 2)).toBe(false)
+    const both = markChecklistPullsFound(marked, 2, ids, 'second')
+    const undone = undoChecklistPullsFound(both, 1, 'first')
+    expect(undone.results).toEqual({...run.results,[row('Other part').id]:{status:'found',count:3,note:'',bulkFoundId:'second'}})
+    expect(canUndoBulkFound(undone, 2)).toBe(true)
+    expect(undoChecklistPullsFound(undone, 1, 'first')).toBe(undone)
+    const next = buildChecklistRun(makeReport([], []), DEFAULT_SETTINGS, null, [undone], 'next', tomorrow)
+    expect(next.rows.find(item => item.item === 'Follow')).toMatchObject({section:'follow',unchecked:true,note:'Checked the front display.'})
+    expect(next.rows.some(item => item.item === 'Other part')).toBe(false)
+  })
+
   it('combines missed regular and Additional pulls with fresh demand once and retains one handoff per source', () => {
     const inventory = ['Board Games >> Catan,12', 'CCG >> Sleeves,5']
     const report = makeReport(['Catan,3'], inventory)

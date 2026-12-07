@@ -1,5 +1,5 @@
 .checklist-paper .report-row {
-  grid-template-columns: 48px 40px minmax(0,1fr) 85px 70px 98px;
+  grid-template-columns: 48px max(40px, var(--paper-line-width, 0px)) minmax(0,1fr) 85px 70px 98px;
 }
 .checklist-paper .report-table-header .item-heading { grid-column:auto; }
 .checklist-paper .pull-checkbox { justify-self:center; }
@@ -21,7 +21,7 @@
 .paper-unchecked { font-weight:750; border-bottom:1px dashed #99a4a9; }
 .paper-continuation { color:#415560; font-size:.85em; }
 @media print {
-  .checklist-paper .report-row { grid-template-columns:.42in .4in minmax(0,1fr) .72in .61in .88in; }
+  .checklist-paper .report-row { grid-template-columns:.42in max(.4in, var(--paper-line-width, 0px)) minmax(0,1fr) .72in .61in .88in; }
   .paper-handoff, .paper-continuation, .paper-unchecked, .paper-follow-section > h3, .paper-regular-section > h3 { padding-left:.3in; padding-right:.3in; }
 }
 

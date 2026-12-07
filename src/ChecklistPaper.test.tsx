@@ -49,6 +49,9 @@ describe('printed checklist line numbers', () => {
       expect(rows.map(row => row.querySelector('.paper-line-number')?.textContent)).toEqual(
         expected[index].map((_, i) => String(i + 1).padStart(2, '0')),
       )
+      expect(rows.map(row => row.querySelector('.paper-line-number')?.textContent)).toEqual(
+        desk.ordered.map(row => desk.lineNumbers.get(row.id)),
+      )
       expect(element.querySelectorAll('.pull-checkbox')).toHaveLength(rows.length)
       expect(element.querySelectorAll('.paper-count, .paper-legend')).toHaveLength(0)
       expect([...element.querySelectorAll('.report-table-header span')].some(cell => cell.textContent === 'Found')).toBe(false)
@@ -57,6 +60,35 @@ describe('printed checklist line numbers', () => {
     expect(container.querySelector('.paper-handoff')?.textContent).toContain('Check the upstairs bins')
     expect(container.querySelector('.report-item-name sub')?.textContent).toBe('2')
     expect(JSON.stringify(run)).toBe(original)
+  })
+
+  it('preserves printed numbers past 99 on a saved Additional reprint, including completed lines', () => {
+    const run = savedRun(true)
+    run.kind = 'additional'
+    run.settings = { ...run.settings, printVerifyStock: false, showCategoryHeadings: false }
+    run.rows = [
+      savedRow('Verify zero stock', 'verify'),
+      ...Array.from({ length: 1000 }, (_, index) => savedRow(`Pull ${index + 1}`, 'regular')),
+      savedRow('First line in next part', 'regular', 2),
+    ]
+    const view = render(<ChecklistPaper run={run} />)
+    const readParts = () => Array.from(view.container.querySelectorAll('.split-report-part'), part =>
+      Array.from(part.querySelectorAll('.paper-line-number'), cell =>
+        [cell.textContent, cell.parentElement!.querySelector('.report-item-name')!.textContent]))
+    const original = readParts()
+    expect(original[0].slice(98, 100)).toEqual([['99', 'Pull 99'], ['100', 'Pull 100']])
+    expect(original[0].slice(998)).toEqual([['999', 'Pull 999'], ['1000', 'Pull 1000'], ['1001', 'Verify zero stock']])
+    expect(original[1]).toEqual([['01', 'First line in next part']])
+
+    const saved: ChecklistRun = JSON.parse(JSON.stringify(run))
+    saved.results[saved.rows[1].id] = { status: 'found', count: 1, note: 'Found at opening' }
+    saved.results[saved.rows[0].id] = { status: 'out', count: 0, note: '' }
+    view.rerender(<ChecklistPaper run={saved} />)
+    expect(readParts()).toEqual(original)
+    for (const [index, paper] of original.entries()) {
+      const { ordered, lineNumbers } = checklistPartLines(saved.rows, index + 1)
+      expect(ordered.map(row => [lineNumbers.get(row.id), row.item])).toEqual(paper)
+    }
   })
 })
 
@@ -78,5 +110,30 @@ it('prints only staff notes beside item names across all three sections', () => 
   }
   expect(container.querySelector('.paper-handoff')?.textContent).toContain('Check the upstairs bins')
   expect(JSON.stringify(run)).toBe(snapshot)
+})
+
+it.each(['regular', 'additional'] as const)('prints Verify Stock on a %s sheet with no verification work', kind => {
+  const run = savedRun(false)
+  run.kind = kind
+  run.rows = [savedRow('Pull only', 'regular')]
+  run.settings.printVerifyStock = false
+  const { container } = render(<ChecklistPaper run={run} />)
+  const section = container.querySelector('.verify-section')!
+  expect(section.querySelector('h3')?.textContent).toBe('VERIFY STOCK')
+  expect(section.textContent).toContain('No items to verify.')
+  expect(section.querySelector('.report-row')).toBeNull()
+})
+
+it('prints a Verify Stock section in each split part and lists each verification item only in its assigned part', () => {
+  const run = savedRun(true)
+  run.rows = [savedRow('Pull only', 'regular'), savedRow('Check me', 'verify', 2)]
+  run.settings.printVerifyStock = false
+  const { container } = render(<ChecklistPaper run={run} />)
+  const sections = container.querySelectorAll('.split-report-part .verify-section')
+  expect(sections).toHaveLength(2)
+  expect(sections[0].textContent).toContain('No items to verify in this part.')
+  expect(sections[0].querySelector('.report-row')).toBeNull()
+  expect(sections[1].querySelector('.report-item-name')?.textContent).toBe('Check me')
+  expect(container.querySelectorAll('.verify-section .report-item-name')).toHaveLength(1)
 })
 
