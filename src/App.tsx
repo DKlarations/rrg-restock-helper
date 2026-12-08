@@ -244,7 +244,6 @@ function App() {
   const checklist = useRef<ChecklistControls>(null)
   const [issued, setIssued] = useState<BaseReport | null>(null)
   const [paperRows, setPaperRows] = useState(0)
-  const [hasChecklists, setHasChecklists] = useState(false)
   const [preparingRestock, setPreparingRestock] = useState(false)
   const isReading = readingSales > 0 || readingInventory || (repeatEnabled && readingHandled > 0)
   const cancelProcessing = useCallback(() => {
@@ -557,7 +556,7 @@ function App() {
             <div>
               <p className="eyebrow">UPLOAD REPORTS</p>
               <h2>Choose the files to compare</h2>
-              {hasChecklists && <a className="checklist-shortcut" href="#paper-checklists" onClick={() => checklist.current?.focusEntry()}>Open Checklist Confirmation</a>}
+              <a className="checklist-shortcut" href="#paper-checklists" onClick={() => checklist.current?.focusEntry()}>Open Checklist Confirmation</a>
             </div>
             {(salesFiles.length > 0 || inventoryFiles.length > 0 || isReading || handledHistory.length > 0 || handledFiles.length > 0) && (
               <button type="button" className="icon-button text-button" onClick={reset}>
@@ -834,7 +833,7 @@ function App() {
         </div>
         <ChecklistWorkflow ref={checklist} report={report} source={baseReport} settings={settings} repeatContext={repeatContext}
           onPrepare={() => { setPreparingRestock(true); salesUploadRef.current?.focus(); salesUploadRef.current?.scrollIntoView?.({block:'center'}) }}
-          previewDate={previewDate} onPaperRows={setPaperRows} onHasChecklists={setHasChecklists}
+          previewDate={previewDate} onPaperRows={setPaperRows}
           onIssued={setIssued}/>
         </div>
 

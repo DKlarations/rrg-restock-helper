@@ -25,7 +25,7 @@ const bulk = vi.fn()
 const undo = vi.fn()
 function Desk({ seed, sharedRuns }: {seed: ChecklistRun[]; sharedRuns?: ChecklistRun[]}) {
   const [runs, setRuns] = useState(seed)
-  const [selected, select] = useState(seed[0].id)
+  const [selected, select] = useState(seed[0]?.id ?? '')
   function change(id: string, apply: (value: ChecklistRun) => ChecklistRun) {
     setRuns(old => old.map(value => value.id === id ? apply(value) : value))
   }
@@ -74,6 +74,22 @@ function openItem(item: string) {
 const search = (value: string) => fireEvent.change(screen.getByRole('searchbox'), {target:{value}})
 
 describe('Search and mark paper checklist', () => {
+  it('shows how to start in an empty queue and gives the same-day reminder for each open report', () => {
+    const { rerender } = render(<Desk seed={[]} />)
+    const reminder = /the person who prints the report should complete its checklist the same day/i
+    expect(screen.getByText(reminder).textContent).toContain('Choose Print Restock List to start a checklist.')
+    const reports = [run('first', [row('Hive')]), run('extra', [row('Azul')], {kind:'additional'}),
+      run('finished', [row('Catan')], {closed:true})]
+    rerender(<Desk seed={[]} sharedRuns={reports} />)
+    expect(screen.getByText(reminder).textContent).not.toContain('Choose Print Restock List')
+    const picker = screen.getByLabelText('Printed run')
+    fireEvent.change(picker, {target:{value:'extra'}})
+    expect(screen.getByText(reminder)).toBeTruthy()
+    fireEvent.change(picker, {target:{value:'finished'}})
+    expect(screen.queryByText(reminder)).toBeNull()
+    expect(screen.getByText('Checklist finished')).toBeTruthy()
+  })
+
   it('offers two report actions and lets staff cancel at either step', () => {
     const morning = run('morning', [row('Azul')])
     const evening = run('evening', [row('Hive')], { kind: 'additional' })

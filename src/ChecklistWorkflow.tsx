@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { flushSync } from 'react-dom'
 import { TextStateSwap } from '@rrg/ui-motion'
 import ChecklistDesk from './ChecklistDesk'
@@ -19,7 +19,6 @@ type Props = {
   previewDate: string
   onPaperRows: (rows:number) => void
   onPrepare: () => void
-  onHasChecklists: (exists:boolean) => void
   onIssued: (source: BaseReport | null) => void
 }
 function showPanel(element: HTMLElement | null) {
@@ -27,7 +26,7 @@ function showPanel(element: HTMLElement | null) {
 }
 const pendingLines = (run: ChecklistRun) => run.rows.filter(row => !run.results[row.id]?.status).length
 
-export default function ChecklistWorkflow({ref, report, source, settings, repeatContext, previewDate, onPaperRows, onIssued, onPrepare, onHasChecklists}: Props) {
+export default function ChecklistWorkflow({ref, report, source, settings, repeatContext, previewDate, onPaperRows, onIssued, onPrepare}: Props) {
   const desk = useChecklistDesk()
   const [selected, setSelected] = useState('')
   const [printTarget, setPrintTarget] = useState<ChecklistRun | null>(null)
@@ -56,13 +55,12 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     else deletedNotice.current?.focus()
   }, [emptyNotice, desk.runs.length])
   useEffect(() => { onPaperRows(preview?.rows.length ?? 0) }, [preview, onPaperRows])
-  useEffect(() => { onHasChecklists(desk.runs.length > 0) }, [desk.runs.length, onHasChecklists])
   useEffect(() => {
-    if (openedFromLink.current && desk.runs.length && window.location.hash === '#paper-checklists') {
+    if (openedFromLink.current && (desk.ready || desk.error) && window.location.hash === '#paper-checklists') {
       openedFromLink.current = false
       requestAnimationFrame(() => panelRef.current?.scrollIntoView?.({block:'start'}))
     }
-  }, [desk.runs.length])
+  }, [desk.ready, desk.error])
   const unchecked = openRuns.reduce((sum,run) => sum + pendingLines(run),0)
   const selectedRun = desk.runs.find(run => run.id === selected) ?? desk.runs.at(-1)
   const selectedId = selectedRun?.id ?? ''
@@ -88,15 +86,28 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     setPrintTarget(run)
     setSelected(run.id)
   }
+  const focusEntry = useCallback(() => {
+    requestAnimationFrame(() => {
+      const panel = panelRef.current
+      if (!panel || panel.closest('[hidden]')) return
+      panel.scrollIntoView?.({block:'start'})
+      const target = panel.querySelector<HTMLInputElement>('input[type="search"]') ?? panel
+      target.focus({preventScroll:true})
+    })
+  }, [])
   useEffect(() => {
     if (!savedPrintTarget) { printBusy.current = false; return }
-    const clear = () => { printBusy.current = false; setPrintTarget(null) }
+    const clear = () => {
+      printBusy.current = false
+      setPrintTarget(null)
+      if (!savedPrintTarget.closed && !savedPrintTarget.consumed) focusEntry()
+    }
     window.addEventListener('afterprint', clear)
     const timer = window.setTimeout(() => {
       try { window.print() } finally { printBusy.current = false }
     }, 0)
     return () => { window.clearTimeout(timer); window.removeEventListener('afterprint', clear) }
-  }, [savedPrintTarget])
+  }, [savedPrintTarget, focusEntry])
   async function createOrReprint(confirmCarry=false) {
     if (!report || !source || printBusy.current || desk.working) return
     if (issued) { printSaved({...issued}); return }
@@ -133,13 +144,6 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
       requestAnimationFrame(() => { if (!gateRef.current) showPanel(panelRef.current) })
     }
   }
-  function focusEntry() {
-    requestAnimationFrame(() => {
-      const panel = panelRef.current
-      panel?.scrollIntoView?.({block:'start'})
-      panel?.querySelector<HTMLInputElement>('input[type="search"]')?.focus({preventScroll:true})
-    })
-  }
   useImperativeHandle(ref, () => ({print: () => { void createOrReprint() }, focusEntry}))
   async function finishQueueAction(action: Promise<boolean>, notice: string) {
     const saved = await action
@@ -158,8 +162,7 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     })
   }
   return <>
-    <section ref={panelRef} tabIndex={-1} className="checklist-workflow no-print" aria-label="Paper checklist workspace" id="paper-checklists"
-      hidden={!activeGate && !desk.error && !desk.runs.length && !desk.saving && !desk.working && !emptyAfterDelete}>
+    <section ref={panelRef} tabIndex={-1} className="checklist-workflow no-print" aria-label="Paper checklist workspace" id="paper-checklists">
       {emptyAfterDelete && <p ref={deletedNotice} tabIndex={-1} role="status">{emptyNotice}</p>}
       {activeGate && <div ref={gateRef} tabIndex={-1} className="checklist-gate" role="region" aria-label="Unfinished checklists">
         <h2>Finish the previous checklist</h2>
@@ -170,7 +173,8 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
         </div>
       </div>}
       {desk.error && <div className="checklist-storage-error" role="status"><strong>Shared checklist</strong><p>{desk.error}</p><button type="button" className="secondary-button" onClick={() => void desk.retry()}>{desk.conflicted?'Discard unsaved edits & load shared results':'Retry shared checklist'}</button></div>}
-      {desk.runs.length>0 && <ChecklistDesk runs={desk.runs} selectedId={selectedId} onSelect={setSelected}
+      {!desk.ready && !desk.error && <p className="checklist-sync-status" role="status">Loading shared checklists…</p>}
+      {desk.ready && <ChecklistDesk runs={desk.runs} selectedId={selectedId} onSelect={setSelected}
         nextRegularReady={!!report && !issued && !repeatContext?.handledFileNames.length}
         onNextRegular={() => { if (report && !issued && !repeatContext?.handledFileNames.length) void createOrReprint(); else onPrepare() }}
         onUpdateResult={desk.updateResult} onNote={desk.updateNote} onFinish={finish}
