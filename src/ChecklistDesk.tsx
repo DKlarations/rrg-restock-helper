@@ -1,6 +1,6 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { Check, ChevronDown, ChevronLeft, ChevronRight, MessageSquare, Printer, Search, X } from 'lucide-react'
-import { TextStateSwap } from '@rrg/ui-motion'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, MessageSquare, Printer, Search, Trash2, Undo2, X } from 'lucide-react'
+import { PanelReveal, TextStateSwap } from '@rrg/ui-motion'
 import MotionDetails from './MotionDetails'
 import { formatQuantity } from './lib/restock'
 import { canBulkFind, canUndoBulkFound, formatChecklistTimestamp } from './lib/checklist'
@@ -18,6 +18,8 @@ type Props = {
   onNote: (runId: string, note: string) => void
   onFinish: (runId: string) => void
   onReprint: (runId: string) => void
+  onUndoNewest: (target: ChecklistRun) => Promise<boolean>
+  onClearReports: (confirmed: ChecklistRun[]) => Promise<boolean>
   onNextRegular?: () => void
   nextRegularReady?: boolean
   busy: boolean
@@ -373,17 +375,77 @@ function RunDesk({ run, onNote, onFinish, ...actions }: Pick<Props, 'onUpdateRes
   </>
 }
 
-export default function ChecklistDesk({ runs, selectedId, onSelect, onReprint, onNextRegular, nextRegularReady, ...actions }: Props) {
+type ReportAction = { kind: 'choose' } | { kind: 'undo'; target: ChecklistRun } | { kind: 'clear'; reports: ChecklistRun[] }
+
+export default function ChecklistDesk({ runs, selectedId, onSelect, onReprint, onUndoNewest, onClearReports, onNextRegular, nextRegularReady, ...actions }: Props) {
   const run = runs.find(item => item.id === selectedId) ?? runs[0]
+  const newest = runs.at(-1)
+  const [action, setAction] = useState<ReportAction | null>(null)
+  const open = action !== null
+  const confirmLabel = action?.kind === 'undo' ? 'Undo newest report' : 'Clear all reports'
+  const [deleting, setDeleting] = useState(false)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const deleteButtonRef = useRef<HTMLButtonElement>(null)
+  const pickerRef = useRef<HTMLSelectElement>(null)
+
+  useLayoutEffect(() => {
+    if (!open) return
+    const dialog = dialogRef.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [open])
+  useLayoutEffect(() => { cancelRef.current?.focus() }, [action])
+
+  function closeDelete(deleted = false) {
+    dialogRef.current?.close()
+    setAction(null)
+    if (deleted || deleteButtonRef.current?.disabled) pickerRef.current?.focus()
+    else deleteButtonRef.current?.focus()
+  }
+
+  async function confirmDelete() {
+    if (!action || action.kind === 'choose' || deleting || actions.busy) return
+    setDeleting(true)
+    const deleted = action.kind === 'undo' ? await onUndoNewest(action.target) : await onClearReports(action.reports)
+    setDeleting(false)
+    closeDelete(deleted)
+  }
+
   return <section className="checklist-desk no-print" aria-labelledby="checklist-confirmation-title">
     <header className="desk-header"><h2 id="checklist-confirmation-title">Checklist Confirmation</h2>
-      {run && <div className="toolbar-actions"><button className="secondary-button" type="button" disabled={actions.busy} onClick={() => onReprint(run.id)}><Printer size={17} aria-hidden="true" />Reprint</button>
+      {run && <div className="toolbar-actions"><div className="desk-print-actions">
+        <button ref={deleteButtonRef} className="secondary-button desk-delete-icon" type="button" disabled={actions.busy}
+          title="Manage reports" aria-label="Manage reports" aria-haspopup="dialog" onClick={() => setAction({kind:'choose'})}><Trash2 size={17} aria-hidden="true" /></button>
+        <button className="secondary-button" type="button" disabled={actions.busy} onClick={() => onReprint(run.id)}><Printer size={17} aria-hidden="true" />Reprint</button>
+      </div>
         {onNextRegular && <button className="primary-button" type="button" disabled={actions.busy} onClick={onNextRegular}>{nextRegularReady ? 'Next regular print' : 'Prepare next restock'}</button>}</div>}</header>
     {run ? <>
-      <label className="desk-packet">Printed run<select value={run.id} onChange={event => onSelect(event.currentTarget.value)}>
+      <label className="desk-packet">Printed run<select ref={pickerRef} value={run.id} onChange={event => onSelect(event.currentTarget.value)}>
         {runs.map(option => <option key={option.id} value={option.id}>{option.kind === 'additional' ? 'Additional' : 'Regular'} · {formatChecklistTimestamp(option.printedAt)}{option.closed || option.consumed ? ' · Finished' : ''}</option>)}
       </select></label>
       <RunDesk key={run.id} run={run} {...actions} />
     </> : <p className="desk-empty">Print a Soft restock list to start its checklist.</p>}
+    {action && <dialog ref={dialogRef} className="desk-delete-dialog" aria-labelledby="desk-delete-title" aria-describedby={action.kind === 'choose' ? undefined : 'desk-delete-description'}
+      onCancel={event => { event.preventDefault(); if (!deleting) closeDelete() }}>
+      <PanelReveal open animateOnMount>
+        <h2 id="desk-delete-title">{action.kind === 'choose' ? 'Manage reports' : confirmLabel + '?'}</h2>
+        {action.kind === 'choose' && <div className="desk-report-options">
+          <button type="button" className="secondary-button" disabled={actions.busy || !newest} onClick={() => { if (newest) setAction({kind:'undo', target:newest}) }}>
+            <Undo2 size={17} aria-hidden="true" />Undo newest report</button>
+          <button type="button" className="secondary-button" disabled={actions.busy || !runs.length} onClick={() => setAction({kind:'clear', reports:runs})}>
+            <Trash2 size={17} aria-hidden="true" />Clear all reports</button>
+        </div>}
+        {action.kind === 'undo' && <p id="desk-delete-description">This removes the {action.target.kind === 'additional' ? 'Additional' : 'Regular'} report printed {formatChecklistTimestamp(action.target.printedAt)} from shared history, including its checklist results and notes.
+          {action.target.kind === 'regular' ? ' Any pending items it carried from earlier reports will return to the queue for the next regular restock.' : ' Earlier reports will keep their pending items.'}</p>}
+        {action.kind === 'clear' && <p id="desk-delete-description">This permanently clears {action.reports.length} saved {action.reports.length === 1 ? 'report' : 'reports'} from shared history, including all checklist results, notes and pending items. This cannot be undone.</p>}
+        <div className="desk-delete-actions">
+          <button ref={cancelRef} type="button" className="secondary-button" disabled={deleting} onClick={() => closeDelete()}>Cancel</button>
+          {action.kind !== 'choose' && <button type="button" className="secondary-button desk-delete-confirm" disabled={deleting || actions.busy} onClick={() => void confirmDelete()}>
+            <TextStateSwap>{deleting ? (action.kind === 'undo' ? 'Undoing…' : 'Clearing…') : confirmLabel}</TextStateSwap>
+          </button>}
+        </div>
+      </PanelReveal>
+    </dialog>}
   </section>
 }

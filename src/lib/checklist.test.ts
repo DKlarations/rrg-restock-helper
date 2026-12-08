@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildChecklistRun, canBulkFind, canUndoBulkFound, formatChecklistTimestamp, markChecklistPullsFound, startChecklistRun, undoChecklistPullsFound } from './checklist'
+import { buildChecklistRun, canBulkFind, canUndoBulkFound, formatChecklistTimestamp, markChecklistPullsFound, startChecklistRun, undoChecklistPullsFound, undoNewestChecklistRun } from './checklist'
 import type { ChecklistResult, ChecklistRun } from './checklistTypes'
 import { applyReportSettings, buildBaseReport, DEFAULT_SETTINGS, splitReportIntoParts, type ReportSettings } from './restock'
 
@@ -93,7 +93,7 @@ describe('stored Soft restock checklists', () => {
     expect(started.slice(0, 2).every(run => run.closed && run.consumed)).toBe(true)
     expect(startChecklistRun(started, next)).toBe(started)
     expect(first.closed).toBe(false)
-    setResult(next, 'Catan', 'miss', 0)
+    setResult(started.at(-1)!, 'Catan', 'miss', 0)
     const again = buildChecklistRun(makeReport([], inventory), DEFAULT_SETTINGS, null, started, 'later', tomorrow)
     expect(again.rows).toMatchObject([{section:'follow', age:2, qtySold:0, qtyToPull:6, note:'Check the returns.'}])
     expect(again.handoffNotes).toEqual([])
@@ -126,6 +126,45 @@ describe('stored Soft restock checklists', () => {
     expect(run.results[draftId].status).toBe('')
     const remaining = buildChecklistRun(makeReport([], []), DEFAULT_SETTINGS, null, [next], 'later', tomorrow)
     expect(remaining.rows.find(row => row.item === 'Draft')).toMatchObject({qtyToPull:3, age:2, unchecked:true})
+  })
+
+  it('undoes consecutive prints in queue order and restores the exact handoff state after storage round trips', () => {
+    const report = makeReport(['Azul,4','Catan,2','Splendor,1'],['Games >> Azul,8','Games >> Catan,8','Games >> Splendor,8'])
+    const first = buildChecklistRun(report, DEFAULT_SETTINGS, null, [], 'first', afternoon)
+    setResult(first, 'Azul', '', 1, 'Check upstairs.')
+    setResult(first, 'Splendor', 'skip', null, 'Staff skipped this line.')
+    first.note = 'Keep this handoff.'
+    const extra = buildChecklistRun(report, DEFAULT_SETTINGS, repeat, [first], 'extra', morning)
+    for (const row of extra.rows) setResult(extra, row.item, 'found', row.qtyToPull)
+    // Fully answered and open is distinct from pressing Finish.
+    const finished = {...extra, id:'finished', closed:true}
+    const prior = [first, extra, finished]
+    const next = buildChecklistRun(report, DEFAULT_SETTINGS, null, prior, 'next', morning)
+    const started = startChecklistRun(prior, next)
+    const latestAdditional = {...extra, id:'newest-additional'}
+    expect(undoNewestChecklistRun(startChecklistRun(started, latestAdditional))).toEqual(started)
+    const restored = undoNewestChecklistRun(JSON.parse(JSON.stringify(started)))
+    expect(restored).toEqual(prior)
+    const reprinted = buildChecklistRun(report, DEFAULT_SETTINGS, null, restored, 'replacement', morning)
+    expect(reprinted.rows).toEqual(next.rows)
+    expect(reprinted.handoffNotes).toEqual(next.handoffNotes)
+    expect(undoNewestChecklistRun(restored)).toEqual([first, extra])
+  })
+
+  it('recovers legacy carries only from the preceding regular and Additional reports', () => {
+    const report = makeReport(['Azul,4','Catan,2','Splendor,1'],['Games >> Azul,8','Games >> Catan,8','Games >> Splendor,8'])
+    const first = buildChecklistRun(report, DEFAULT_SETTINGS, null, [], 'earliest', morning)
+    const second = {...first, id:'second', note:'Keep this note'}
+    setResult(second, 'Azul', '', 1, 'Draft')
+    setResult(second, 'Catan', 'skip', null, 'Actual skip')
+    const finished = {...first, id:'finished', kind:'additional' as const, results:{}, closed:true}
+    for (const row of finished.rows) setResult(finished, row.item, 'miss', 0)
+    const older = {...first, consumed:true, closed:true}
+    const prior = [older, second, finished]
+    const next = buildChecklistRun(report, DEFAULT_SETTINGS, null, prior, 'last', tomorrow)
+    const legacy = startChecklistRun(prior, next)
+    delete legacy.at(-1)!.handoffUndo
+    expect(undoNewestChecklistRun(legacy)).toEqual(prior)
   })
 
   it('refreshes inventory, excludes permanent non-stock lines, and preserves existing obligations through temporary filters', () => {

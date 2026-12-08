@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DeskConflict, loadDesk, saveDesk } from './lib/checklistStorage'
-import { canBulkFind, markChecklistPullsFound, undoChecklistPullsFound } from './lib/checklist'
+import { canBulkFind, markChecklistPullsFound, undoChecklistPullsFound, undoNewestChecklistRun } from './lib/checklist'
 import type { ChecklistResult, ChecklistRun } from './lib/checklistTypes'
 
 type Snapshot = Awaited<ReturnType<typeof loadDesk>>
@@ -135,8 +135,13 @@ export default function useChecklistDesk() {
     writer.current = Promise.resolve().then(write)
     return writer.current
   }, [accept, showError])
-  const edit = (apply: Edit) => {
+  const edit = (runId: string, update: (run: ChecklistRun) => ChecklistRun) => {
     if (locked.current || !saved.current || conflicted) return
+    const apply: Edit = history => {
+      const index = history.findIndex(run => run.id === runId)
+      if (index === -1) throw new EditConflict('Another computer deleted this checklist. Discard your unsaved edits to load the shared desk.')
+      return history.with(index, update(history[index]))
+    }
     try {
       updateView(apply(projected.current))
       edits.current.push(apply)
@@ -153,8 +158,7 @@ export default function useChecklistDesk() {
     // A worker can explicitly confirm the same full count after an automatic mark.
     // Edits to just the note or reason keep that automatic mark undoable.
     const confirmedAgain = before.bulkFoundId && before.note === value.note && before.reason === value.reason
-    edit(history => history.map(item => {
-      if (item.id !== runId) return item
+    edit(runId, item => {
       if (item.closed || item.consumed) return conflict('this closed checklist')
       const current = item.results[rowId] ?? empty
       const result = { ...current }
@@ -169,19 +173,19 @@ export default function useChecklistDesk() {
         Object.assign(result, { [key]: value[key] })
       }
       return { ...item, results: { ...item.results, [rowId]: result } }
-    }))
+    })
   }
   function updateNote(id: string, note: string) {
     const before = projected.current.find(item => item.id === id)?.note
-    edit(history => history.map(item => {
-      if (item.id !== id) return item
+    edit(id, item => {
       if (item.closed || (item.note !== before && item.note !== note)) return conflict('the handoff note')
       return { ...item, note }
-    }))
+    })
   }
   async function transact(
     change: (history: ChecklistRun[]) => ChecklistRun[] | null,
     alreadyApplied?: (history: ChecklistRun[]) => boolean,
+    committedAfterLostReply = alreadyApplied,
   ) {
     if (locked.current) return false
     locked.current = true
@@ -200,16 +204,16 @@ export default function useChecklistDesk() {
         } catch (problem) {
           // Only replay actions with an identifiable, idempotent effect. Printing
           // and finishing retain their existing explicit conflict handling.
-          if (!alreadyApplied) throw problem
+          if (!committedAfterLostReply) throw problem
           if (problem instanceof DeskConflict) {
             if (retries < 3) continue
             throw problem
           }
-          // A write can commit before its response is lost. Read back its mark
-          // so a retry cannot run a second bulk operation against changed rows.
+          // A write can commit before its response is lost. Check its effect
+          // before reporting failure or letting the user retry.
           const remote = await loadDesk()
           accept(remote)
-          if (!alreadyApplied(remote.runs)) throw problem
+          if (!committedAfterLostReply(remote.runs)) throw problem
           break
         }
       }
@@ -226,6 +230,27 @@ export default function useChecklistDesk() {
       locked.current = false
       setWorking(false)
     }
+  }
+  async function undoNewest(confirmed: ChecklistRun) {
+    if (conflicted) return false
+    const snapshot = JSON.stringify(confirmed)
+    return transact(history => {
+      if (JSON.stringify(history.at(-1)) !== snapshot) {
+        throw new Error('The newest report changed. Review the shared reports before undoing the latest print.')
+      }
+      return undoNewestChecklistRun(history)
+    }, undefined, history => history.every(run => run.id !== confirmed.id))
+  }
+  async function clearReports(confirmed: ChecklistRun[]) {
+    if (conflicted || !confirmed.length) return false
+    const snapshot = JSON.stringify(confirmed)
+    const ids = new Set(confirmed.map(run => run.id))
+    return transact(history => {
+      if (JSON.stringify(history) !== snapshot) {
+        throw new Error('The report queue changed. Review the shared reports before clearing the queue.')
+      }
+      return []
+    }, undefined, history => history.every(run => !ids.has(run.id)))
   }
   function changeRun(runId: string, change: (run: ChecklistRun) => ChecklistRun, applied: (run: ChecklistRun) => boolean) {
     return transact(history => {
@@ -268,5 +293,5 @@ export default function useChecklistDesk() {
       await flush().catch(() => {})
     } else await reload()
   }
-  return { runs, ready, saving, working, error, conflicted, retry, updateResult, updateNote, transact, markRemainingFound, undoBulkFound }
+  return { runs, ready, saving, working, error, conflicted, retry, updateResult, updateNote, transact, undoNewest, clearReports, markRemainingFound, undoBulkFound }
 }

@@ -193,13 +193,51 @@ export function buildChecklistRun(
 export function startChecklistRun(history: ChecklistRun[], run: ChecklistRun): ChecklistRun[] {
   if (history.some(existing => existing.id === run.id)) return history
   if (run.kind === 'additional') return [...history, run]
+  const handoffUndo: NonNullable<ChecklistRun['handoffUndo']> = []
   const previous = history.map(source => {
     if (source.consumed) return source
     const results = { ...source.results }
+    const priorResults: Record<string, ChecklistResult> = {}
     for (const row of source.rows) {
-      if (!results[row.id]?.status) results[row.id] = carriedResult(row, results[row.id])
+      const prior = source.results[row.id]
+      if (prior && (!prior.status || prior.autoUnchecked)) priorResults[row.id] = prior
+      if (!prior?.status) results[row.id] = carriedResult(row, prior)
     }
+    handoffUndo.push({id: source.id, closed: source.closed, priorResults})
     return { ...source, results, consumed: true, closed: true }
   })
-  return [...previous, run]
+  return [...previous, {...run, handoffUndo}]
+}
+
+export function undoNewestChecklistRun(history: ChecklistRun[]): ChecklistRun[] {
+  const newest = history.at(-1)
+  if (!newest) return history
+  const previous = history.slice(0, -1)
+  if (newest.kind === 'additional') return previous
+  const undo = new Map(newest.handoffUndo?.map(entry => [entry.id, entry]))
+  // Older prints consumed the preceding regular and all subsequent Additional
+  // packets, but did not record whether staff had already pressed Finish.
+  const lastRegular = previous.findLastIndex(run => run.kind === 'regular')
+  return previous.map((run, index) => {
+    const entry = undo.get(run.id)
+    if (!run.consumed || (newest.handoffUndo ? !entry : index < lastRegular)) return run
+    const results = {...run.results}
+    let closed = true
+    for (const row of run.rows) {
+      const result = results[row.id]
+      if (!result?.autoUnchecked) continue
+      closed = false
+      if (entry) {
+        const prior = entry.priorResults[row.id]
+        if (prior) results[row.id] = prior
+        else delete results[row.id]
+      } else {
+        const draft = {...result, status: '' as const}
+        delete draft.autoUnchecked
+        if (draft.count !== null || draft.note || draft.reason || draft.bulkFoundId) results[row.id] = draft
+        else delete results[row.id]
+      }
+    }
+    return {...run, results, closed: entry?.closed ?? closed, consumed: false}
+  })
 }

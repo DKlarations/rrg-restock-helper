@@ -28,6 +28,8 @@ const inventoryText = [
 
 beforeEach(() => {
   shared = { revision: 0, runs: [] }
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  HTMLDialogElement.prototype.close ??= function () { this.open = false }
   localStorage.clear()
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} })))
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -149,6 +151,86 @@ class CapturedWorker {
 }
 
 describe('shared Soft checklists', () => {
+  function confirmQueueAction(name: 'Undo newest report' | 'Clear all reports') {
+    fireEvent.click(screen.getByRole('button', { name: 'Manage reports' }))
+    const menu = screen.getByRole('dialog', { name: 'Manage reports' })
+    fireEvent.click(within(menu).getByRole('button', { name }))
+    const confirmation = screen.getByRole('dialog', { name: name + '?' })
+    fireEvent.click(within(confirmation).getByRole('button', { name }))
+  }
+
+  it('undoes the only report and issues a fresh checklist from the same uploads', async () => {
+    const { container } = render(<App />)
+    await upload(inventoryInput(container), file('inventory.csv', inventoryText))
+    await latest(container, 'morning.csv', { 'Black sleeves': 2 })
+    await process(container)
+    fireEvent.click(screen.getByRole('button', { name: 'Print Restock List' }))
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(1))
+    const firstId = shared.runs[0].id
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Black sleeves not found' }))
+    confirmQueueAction('Undo newest report')
+
+    const notice = await screen.findByText('Newest report undone. No saved reports.')
+    expect(document.activeElement).toBe(notice)
+    expect(shared.runs).toHaveLength(0)
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Open Checklist Confirmation' })).toBeNull())
+    act(() => window.dispatchEvent(new Event('beforeprint')))
+    expect(container.querySelector('.checklist-print-only .report-card')).toBeNull()
+    act(() => window.dispatchEvent(new Event('afterprint')))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Print Restock List' }))
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(2))
+    expect(shared.runs).toHaveLength(1)
+    expect(shared.runs[0].id).not.toBe(firstId)
+    expect(shared.runs[0].rows[0]).toMatchObject({ item: 'Black sleeves', age: 0, qtyToPull: 2 })
+    expect(shared.runs[0].results).toEqual({})
+  })
+
+  it('clears regular and additional reports and starts the next print with only fresh demand', async () => {
+    const { container } = render(<App />)
+    enableRepeat()
+    await upload(inventoryInput(container), file('inventory.csv', inventoryText))
+    await latest(container, 'opening.csv', { Other: 3 })
+    await process(container)
+    fireEvent.click(screen.getByRole('button', { name: 'Print Restock List' }))
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Other not found' }))
+    await markHandled(container)
+    await latest(container, 'afternoon.csv', { Other: 4 })
+    await process(container)
+    fireEvent.click(screen.getByRole('button', { name: 'Print Restock List' }))
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(2))
+    expect(shared.runs.map(run => run.kind)).toEqual(['regular', 'additional'])
+    confirmQueueAction('Clear all reports')
+    await screen.findByText('Report queue cleared. No saved reports.')
+    expect(shared.runs).toEqual([])
+    expect(historyTimes()).toHaveLength(1)
+    fireEvent.click(repeatToggle())
+    await process(container)
+    fireEvent.click(screen.getByRole('button', { name: 'Print Restock List' }))
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(3))
+    expect(shared.runs).toHaveLength(1)
+    expect(shared.runs[0].rows).toHaveLength(1)
+    expect(shared.runs[0].rows[0]).toMatchObject({ item: 'Other', qtyToPull: 4, age: 0 })
+    expect(shared.runs[0].handoffNotes).toEqual([])
+  })
+
+  it('clears Reprint when another computer deletes the issued report', async () => {
+    const { container } = render(<App />)
+    await upload(inventoryInput(container), file('inventory.csv', inventoryText))
+    await latest(container, 'morning.csv', { Other: 1 })
+    await process(container)
+    fireEvent.click(screen.getByRole('button', { name: 'Print Restock List' }))
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('button', { name: 'Reprint Restock List' })).toBeTruthy()
+    const removedId = shared.runs[0].id
+    shared = { revision: shared.revision + 1, runs: [] }
+    act(() => window.dispatchEvent(new Event('focus')))
+    fireEvent.click(await screen.findByRole('button', { name: 'Print Restock List' }))
+    await waitFor(() => expect(window.print).toHaveBeenCalledTimes(2))
+    expect(shared.runs[0].id).not.toBe(removedId)
+  })
+
   it('uses the selected saved Soft sheet for browser Print and keeps an unissued report behind the first-print step', async () => {
     const first = render(<App />)
     const nativePrint = (container: HTMLElement) => {

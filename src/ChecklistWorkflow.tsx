@@ -20,7 +20,7 @@ type Props = {
   onPaperRows: (rows:number) => void
   onPrepare: () => void
   onHasChecklists: (exists:boolean) => void
-  onIssued: (source: BaseReport) => void
+  onIssued: (source: BaseReport | null) => void
 }
 function showPanel(element: HTMLElement | null) {
   requestAnimationFrame(() => { element?.scrollIntoView?.({block:'start'}); element?.focus({preventScroll:true}) })
@@ -31,19 +31,30 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
   const desk = useChecklistDesk()
   const [selected, setSelected] = useState('')
   const [printTarget, setPrintTarget] = useState<ChecklistRun | null>(null)
-  const [nativePrintTarget, setNativePrintTarget] = useState<ChecklistRun | null>(null)
+  const [nativePrintId, setNativePrintId] = useState('')
+  const [issuedFrom, setIssuedFrom] = useState<{source: BaseReport, id: string} | null>(null)
+  const [emptyNotice, setEmptyNotice] = useState('')
+  const deletedNotice = useRef<HTMLParagraphElement>(null)
   const [gate, setGate] = useState<{signature:string, report:DisplayReport, settings:ReportSettings} | null>(null)
   const panelRef = useRef<HTMLElement>(null)
   const openedFromLink = useRef(window.location.hash === '#paper-checklists')
   const gateRef = useRef<HTMLDivElement>(null)
   const printBusy = useRef(false)
   const attempt = useRef<{source:BaseReport, id:string} | null>(null)
-  const request = attempt.current
-  const issued = source && request?.source === source
-    ? desk.runs.find(run => run.id === request.id) : undefined
+  const issued = issuedFrom && issuedFrom.source === source
+    ? desk.runs.find(run => run.id === issuedFrom.id) : undefined
+  const issuedSource = issued ? source : null
+  useEffect(() => { onIssued(issuedSource) }, [issuedSource, onIssued])
   const preview = useMemo(() => issued ?? (report ? buildChecklistRun(report,settings,repeatContext,desk.runs,'preview',previewDate) : null),
     [issued,report,settings,repeatContext,desk.runs,previewDate])
-  const activeGate = gate?.report === report && gate?.settings === settings ? gate : null
+  const openRuns = desk.runs.filter(run => !run.closed && !run.consumed)
+  const activeGate = openRuns.length > 0 && gate?.report === report && gate?.settings === settings ? gate : null
+  const emptyAfterDelete = !!emptyNotice && !desk.runs.length
+  useEffect(() => {
+    if (!emptyNotice) return
+    if (desk.runs.length) setEmptyNotice('')
+    else deletedNotice.current?.focus()
+  }, [emptyNotice, desk.runs.length])
   useEffect(() => { onPaperRows(preview?.rows.length ?? 0) }, [preview, onPaperRows])
   useEffect(() => { onHasChecklists(desk.runs.length > 0) }, [desk.runs.length, onHasChecklists])
   useEffect(() => {
@@ -52,7 +63,6 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
       requestAnimationFrame(() => panelRef.current?.scrollIntoView?.({block:'start'}))
     }
   }, [desk.runs.length])
-  const openRuns = desk.runs.filter(run => !run.closed && !run.consumed)
   const unchecked = openRuns.reduce((sum,run) => sum + pendingLines(run),0)
   const selectedRun = desk.runs.find(run => run.id === selected) ?? desk.runs.at(-1)
   const selectedId = selectedRun?.id ?? ''
@@ -61,9 +71,9 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     const beforePrint = () => {
       if (!savedForNativePrint || panelRef.current?.closest('[hidden]')) return
       // The browser captures the document as soon as beforeprint returns.
-      flushSync(() => setNativePrintTarget(savedForNativePrint))
+      flushSync(() => setNativePrintId(savedForNativePrint.id))
     }
-    const afterPrint = () => setNativePrintTarget(null)
+    const afterPrint = () => setNativePrintId('')
     window.addEventListener('beforeprint', beforePrint)
     window.addEventListener('afterprint', afterPrint)
     return () => {
@@ -71,21 +81,22 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
       window.removeEventListener('afterprint', afterPrint)
     }
   }, [savedForNativePrint])
-  const paperToPrint = printTarget ?? nativePrintTarget
+  const savedPrintTarget = printTarget && desk.runs.some(run => run.id === printTarget.id) ? printTarget : null
+  const paperToPrint = savedPrintTarget ?? desk.runs.find(run => run.id === nativePrintId)
   function printSaved(run: ChecklistRun) {
     printBusy.current = true
     setPrintTarget(run)
     setSelected(run.id)
   }
   useEffect(() => {
-    if (!printTarget) return
+    if (!savedPrintTarget) { printBusy.current = false; return }
     const clear = () => { printBusy.current = false; setPrintTarget(null) }
     window.addEventListener('afterprint', clear)
     const timer = window.setTimeout(() => {
       try { window.print() } finally { printBusy.current = false }
     }, 0)
     return () => { window.clearTimeout(timer); window.removeEventListener('afterprint', clear) }
-  }, [printTarget])
+  }, [savedPrintTarget])
   async function createOrReprint(confirmCarry=false) {
     if (!report || !source || printBusy.current || desk.working) return
     if (issued) { printSaved({...issued}); return }
@@ -115,7 +126,8 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     })
     if (printable && (saved || alreadySaved)) {
       setGate(null)
-      onIssued(source)
+      setIssuedFrom({source, id})
+      attempt.current = null
       printSaved(printable)
     } else {
       requestAnimationFrame(() => { if (!gateRef.current) showPanel(panelRef.current) })
@@ -129,6 +141,14 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     })
   }
   useImperativeHandle(ref, () => ({print: () => { void createOrReprint() }, focusEntry}))
+  async function finishQueueAction(action: Promise<boolean>, notice: string) {
+    const saved = await action
+    if (saved) {
+      setGate(null)
+      setEmptyNotice(notice)
+    }
+    return saved
+  }
   async function finish(id: string) {
     await desk.transact(history => {
       const run = history.find(item => item.id === id)
@@ -139,7 +159,8 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
   }
   return <>
     <section ref={panelRef} tabIndex={-1} className="checklist-workflow no-print" aria-label="Paper checklist workspace" id="paper-checklists"
-      hidden={!activeGate && !desk.error && !desk.runs.length && !desk.saving && !desk.working}>
+      hidden={!activeGate && !desk.error && !desk.runs.length && !desk.saving && !desk.working && !emptyAfterDelete}>
+      {emptyAfterDelete && <p ref={deletedNotice} tabIndex={-1} role="status">{emptyNotice}</p>}
       {activeGate && <div ref={gateRef} tabIndex={-1} className="checklist-gate" role="region" aria-label="Unfinished checklists">
         <h2>Finish the previous checklist</h2>
         {openRuns.map(run => <p key={run.id}>{run.kind === 'additional' ? 'Additional' : 'Regular'} · {formatChecklistTimestamp(run.printedAt)} · {pendingLines(run)} unchecked</p>)}
@@ -154,6 +175,8 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
         onNextRegular={() => { if (report && !issued && !repeatContext?.handledFileNames.length) void createOrReprint(); else onPrepare() }}
         onUpdateResult={desk.updateResult} onNote={desk.updateNote} onFinish={finish}
         onMarkRemainingFound={desk.markRemainingFound} onUndoBulkFound={desk.undoBulkFound}
+        onUndoNewest={run => finishQueueAction(desk.undoNewest(run), 'Newest report undone. No saved reports.')}
+        onClearReports={runs => finishQueueAction(desk.clearReports(runs), 'Report queue cleared. No saved reports.')}
         onReprint={id => {const run=desk.runs.find(item=>item.id===id);if(run)printSaved({...run})}}
         busy={desk.working || desk.conflicted}/>}
       {(desk.saving || desk.working) && <p className="checklist-sync-status" role="status">

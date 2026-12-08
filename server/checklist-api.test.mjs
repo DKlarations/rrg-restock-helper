@@ -87,6 +87,26 @@ describe('shared checklist API', () => {
     expect((await read('?run=afternoon&version=2')).kind).toBe('additional')
   })
 
+  it('restores the preceding packet atomically with undo and rejects stale saves after clearing the queue', async () => {
+    const draft = {status:'',count:1,note:'Back room'}
+    const original = {...packet, results:{'regular-1':draft}}
+    const sealed = {...original, closed:true, consumed:true, results:{'regular-1':{...draft,status:'partial-check',autoUnchecked:true}}}
+    const later = {...packet,id:'afternoon',handoffUndo:[{id:packet.id,closed:false,priorResults:{'regular-1':draft}}]}
+    const ids = [packet.id,later.id]
+    expect((await save({revision:0,ids,changes:[sealed,later]})).status).toBe(200)
+    expect(await read('?run=afternoon&version=1')).toEqual(later)
+    const invalid = {...later,handoffUndo:[{id:packet.id,closed:false,priorResults:{'regular-1':{...draft,rawCsv:'Unexpected'}}}]}
+    expect((await save({revision:1,ids,changes:[invalid]})).status).toBe(400)
+    expect(await (await save({revision:1,ids:[packet.id],changes:[original]})).json()).toEqual({
+      revision:2,entries:[{id:packet.id,version:2}],
+    })
+    expect((await fetch(url+'?run=afternoon&version=1')).status).toBe(409)
+    expect(await read('?run=morning&version=2')).toEqual(original)
+    expect(await (await save({revision:2,ids:[],changes:[]})).json()).toEqual({revision:3,entries:[]})
+    expect((await save({revision:2,ids:[packet.id],changes:[{...original,note:'Stale note'}]})).status).toBe(409)
+    expect((await fetch(url+'?run=morning&version=2')).status).toBe(409)
+  })
+
   it('rejects raw report content, incomplete updates and oversized writes without advancing the desk', async () => {
     for (const unsafe of [{...packet, csvText:'raw data'}, {...packet,rows:[{...packet.rows[0],raw:'raw data'}]}]) {
       expect((await save({revision:0,ids:[packet.id],changes:[unsafe]})).status).toBe(400)

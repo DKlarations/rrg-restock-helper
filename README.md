@@ -23,6 +23,8 @@ Use Tab and Shift+Tab on row titles to move between lines. On pull rows, press *
 
 Use **Print Restock List** for a new Soft report. To print a saved checklist, select its run in **Checklist Confirmation** and use **Reprint**. When viewing a saved checklist, the browser’s Print command also prints the saved packet. An open prior checklist must be finished or explicitly carried forward before the next regular print. Same-day Additional restocks contribute their misses to the next regular list.
 
+Use the trash icon beside **Reprint** to manage the shared Soft report queue. **Undo newest report** removes the last report issued, even when an older report is selected. Undoing a regular print returns the earlier reports it carried forward to the queue. **Clear all reports** removes every saved Soft report, including results, notes and pending follow-ups. Both choices ask for confirmation. Uploaded CSVs and the local already-handled sales history stay available.
+
 Ignore-list and Misc./Singles settings apply to fresh demand. A previously printed item that staff still need to find or verify stays on the follow-up list even if those settings change. Hidey Hole and permanently excluded non-stock items stay off the sheet. Qty Sold shows fresh sales, and a line carried solely from an earlier sheet shows zero. Printed times and dated handoff notes use the store’s Central time zone.
 
 Open the regular Restockulator URL on any computer to see the same saved Soft checklists. Anyone who can reach that deployment can view the packets, record results and edit notes on an open checklist. Report and print preferences are local to each browser.

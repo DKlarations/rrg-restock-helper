@@ -32,6 +32,7 @@ export type ChecklistRun = {
   note: string
   closed: boolean
   consumed: boolean
+  handoffUndo?: Array<{ id: string; closed: boolean; priorResults: Record<string, ChecklistResult> }>
   settings: ReportSettings
   inventoryFileName: string
   salesFileNames: string[]

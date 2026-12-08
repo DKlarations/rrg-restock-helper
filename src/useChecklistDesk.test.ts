@@ -84,6 +84,87 @@ it('flushes queued edits before finishing and refuses to finish while a save fai
   expect(shared.runs[0]).toMatchObject({note:'Checked upstairs',closed:true})
 })
 
+it.each(['undo','clear'])('refuses to %s when another computer adds a newer report during confirmation', async action => {
+  const desk = await open()
+  act(() => desk.current.updateNote('run', 'Wrong report'))
+  const confirmed = desk.current.runs[0]
+  const additional: ChecklistRun = {...confirmed, id:'additional', kind:'additional', note:'Keep this report'}
+  vi.mocked(saveDesk).mockImplementation(async (revision, runs) => {
+    if (!runs.length && !shared.runs.some(run => run.id === additional.id)) {
+      write(shared.revision, [...shared.runs, additional])
+    }
+    return write(revision, runs)
+  })
+  await act(async () => {
+    expect(await (action === 'undo' ? desk.current.undoNewest(confirmed) : desk.current.clearReports([confirmed]))).toBe(false)
+  })
+  expect(shared.runs).toEqual([confirmed, additional])
+  expect(desk.current.runs).toEqual([confirmed, additional])
+  expect(desk.current.error).toMatch(/changed/)
+})
+
+it('requires a fresh confirmation when another computer edits the target during deletion', async () => {
+  const desk = await open()
+  const confirmed = desk.current.runs[0]
+  vi.mocked(saveDesk).mockImplementationOnce(async (revision, runs) => {
+    otherDevice({results:{Catan:missing}})
+    return write(revision, runs)
+  })
+  await act(async () => { expect(await desk.current.undoNewest(confirmed)).toBe(false) })
+  expect(desk.current.error).toMatch(/report changed/)
+  expect(desk.current.runs[0].results.Catan).toEqual(missing)
+  expect(shared.revision).toBe(2)
+  await act(async () => { expect(await desk.current.undoNewest(desk.current.runs[0])).toBe(true) })
+  expect(shared.runs).toEqual([])
+})
+
+it.each(['undo','clear'])('recognizes a committed %s after a lost reply and leaves newly created reports intact', async action => {
+  const desk = await open()
+  const confirmed = desk.current.runs[0]
+  const subsequent = {...confirmed, id:'subsequent'}
+  vi.mocked(saveDesk).mockImplementationOnce(async (revision, runs) => {
+    write(revision, runs)
+    write(shared.revision, [subsequent])
+    throw new Error('Response lost')
+  })
+  await act(async () => {
+    expect(await (action === 'undo' ? desk.current.undoNewest(confirmed) : desk.current.clearReports([confirmed]))).toBe(true)
+  })
+  expect(desk.current.runs).toEqual([subsequent])
+  expect(desk.current.error).toBe('')
+  expect(saveDesk).toHaveBeenCalledTimes(1)
+})
+
+it('clears a whole queue only after confirming every report at its current state', async () => {
+  shared.runs.push({...shared.runs[0], id:'extra', kind:'additional'})
+  const desk = await open()
+  const confirmed = desk.current.runs
+  write(shared.revision, [{...shared.runs[0], note:'Changed by another worker'}, shared.runs[1]])
+  await act(async () => { expect(await desk.current.clearReports(confirmed)).toBe(false) })
+  expect(desk.current.runs).toEqual(shared.runs)
+  expect(shared.runs).toHaveLength(2)
+  await act(async () => { expect(await desk.current.clearReports(desk.current.runs)).toBe(true) })
+  expect(shared.runs).toEqual([])
+})
+
+it.each(['row', 'handoff'])('keeps an unsaved %s edit visible when another computer deletes the report', async edit => {
+  const desk = await open()
+  write(shared.revision, [])
+  act(() => {
+    if (edit === 'row') desk.current.updateResult('run','Azul',found)
+    else desk.current.updateNote('run','Check upstairs')
+  })
+  await waitFor(() => expect(desk.current.conflicted).toBe(true))
+  expect(desk.current.error).toMatch(/deleted this checklist/)
+  const draft = desk.current.runs[0]
+  if (edit === 'row') expect(draft.results.Azul.status).toBe('found')
+  else expect(draft.note).toBe('Check upstairs')
+  expect(shared).toEqual({revision:2,runs:[]})
+  await act(() => desk.current.retry())
+  expect(desk.current.runs).toEqual([])
+  expect(desk.current.error).toBe('')
+})
+
 it('recognizes saved keystrokes after a lost response and keeps later edits', async () => {
   const desk = await open()
   vi.mocked(saveDesk).mockImplementationOnce(async (revision,runs) => {

@@ -527,7 +527,7 @@ function App() {
         <img src="/rrg-header-logo.png" alt="Red Raccoon Games" />
         <div className="title-lockup">
           <h1>The Restockulator</h1>
-          <span className="version-badge">v0.1.2</span>
+          <span className="version-badge">v0.2.0</span>
         </div>
         <img src="/rrg-header-logo.png" alt="" aria-hidden="true" />
       </header>
@@ -857,7 +857,7 @@ function App() {
       </main>
 
       <footer className="site-footer no-print">
-        <span>Updated: 12.06.2026</span>
+        <span>Updated: 12.08.2026</span>
         <span>As always, let me know if you have any issues or ideas with this -Derek</span>
       </footer>
     </div>

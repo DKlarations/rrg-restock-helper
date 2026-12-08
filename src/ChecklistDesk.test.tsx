@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from 'react'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChecklistDesk from './ChecklistDesk'
 import { DEFAULT_SETTINGS } from './lib/restock'
@@ -19,15 +19,27 @@ function run(id: string, rows: ChecklistRow[], changes: Partial<ChecklistRun> = 
 }
 const update = vi.fn()
 const reprint = vi.fn()
+const undoNewest = vi.fn<(target: ChecklistRun) => Promise<boolean>>()
+const clearReports = vi.fn<(confirmed: ChecklistRun[]) => Promise<boolean>>()
 const bulk = vi.fn()
 const undo = vi.fn()
-function Desk({ seed }: {seed: ChecklistRun[]}) {
+function Desk({ seed, sharedRuns }: {seed: ChecklistRun[]; sharedRuns?: ChecklistRun[]}) {
   const [runs, setRuns] = useState(seed)
   const [selected, select] = useState(seed[0].id)
   function change(id: string, apply: (value: ChecklistRun) => ChecklistRun) {
     setRuns(old => old.map(value => value.id === id ? apply(value) : value))
   }
-  return <ChecklistDesk runs={runs} selectedId={selected} onSelect={select} onReprint={reprint} busy={false}
+  return <ChecklistDesk runs={sharedRuns ?? runs} selectedId={selected} onSelect={select} onReprint={reprint} busy={false}
+    onUndoNewest={async target => {
+      const deleted = await undoNewest(target)
+      if (deleted) setRuns(old => old.filter(item => item.id !== target.id))
+      return deleted
+    }}
+    onClearReports={async confirmed => {
+      const deleted = await clearReports(confirmed)
+      if (deleted) setRuns([])
+      return deleted
+    }}
     onMarkRemainingFound={bulk} onUndoBulkFound={undo}
     onUpdateResult={(id, item, result) => {
       update(id, item, result)
@@ -40,6 +52,8 @@ function Desk({ seed }: {seed: ChecklistRun[]}) {
 beforeEach(() => {
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} })))
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  HTMLDialogElement.prototype.close ??= function () { this.open = false }
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }))
@@ -60,6 +74,86 @@ function openItem(item: string) {
 const search = (value: string) => fireEvent.change(screen.getByRole('searchbox'), {target:{value}})
 
 describe('Search and mark paper checklist', () => {
+  it('offers two report actions and lets staff cancel at either step', () => {
+    const morning = run('morning', [row('Azul')])
+    const evening = run('evening', [row('Hive')], { kind: 'additional' })
+    render(<Desk seed={[morning, evening]} />)
+    const icon = screen.getByRole<HTMLButtonElement>('button', { name: 'Manage reports' })
+    expect(icon.textContent).toBe('')
+    expect(icon.nextElementSibling).toBe(screen.getByRole('button', { name: 'Reprint' }))
+    for (const choice of [undefined, 'Undo newest report', 'Clear all reports']) {
+      fireEvent.click(icon)
+      const dialog = screen.getByRole('dialog', { name: 'Manage reports' })
+      const cancel = within(dialog).getByRole('button', { name: 'Cancel' })
+      expect(document.activeElement).toBe(cancel)
+      if (choice) {
+        fireEvent.click(within(dialog).getByRole('button', { name: choice }))
+        expect(screen.getByRole('dialog', { name: choice + '?' })).toBe(dialog)
+        expect(document.activeElement).toBe(cancel)
+        fireEvent(dialog, new Event('cancel', { cancelable: true }))
+      } else fireEvent.click(cancel)
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(document.activeElement).toBe(icon)
+    }
+    expect(undoNewest).not.toHaveBeenCalled()
+    expect(clearReports).not.toHaveBeenCalled()
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Printed run' }).value).toBe(morning.id)
+  })
+
+  it('undoes the newest report once even when viewing an earlier report and focuses the remaining picker', async () => {
+    const morning = run('morning', [row('Azul')], { closed: true, consumed: true })
+    const evening = run('evening', [row('Hive')], { kind: 'additional' })
+    let finish!: (deleted: boolean) => void
+    undoNewest.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    render(<Desk seed={[morning, evening]} />)
+    click('Manage reports')
+    click('Undo newest report')
+    const dialog = screen.getByRole<HTMLDialogElement>('dialog', { name: 'Undo newest report?' })
+    expect(dialog.textContent).toContain('Additional report printed Dec 3, 2026')
+    expect(dialog.textContent).toContain('Earlier reports will keep their pending items.')
+    const confirm = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Undo newest report' })
+    fireEvent.click(confirm)
+    expect(confirm.disabled).toBe(true)
+    fireEvent.click(confirm)
+    fireEvent(dialog, new Event('cancel', { cancelable: true }))
+    expect(dialog.open).toBe(true)
+    expect(undoNewest.mock.calls).toEqual([[evening]])
+    expect(clearReports).not.toHaveBeenCalled()
+    await act(async () => finish(true))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Printed run' })
+    expect([...picker.options].map(option => option.value)).toEqual([morning.id])
+    expect(document.activeElement).toBe(picker)
+  })
+
+  it.each(['Undo newest report', 'Clear all reports'])('freezes the reviewed history for %s and exposes newer history after a failed save', async choice => {
+    const reports = [run('first', [row('Azul')]), run('second', [row('Hive')])]
+    const newer = [...reports, run('third', [row('Scout')])]
+    undoNewest.mockResolvedValue(false)
+    clearReports.mockResolvedValue(false)
+    const { rerender } = render(<Desk seed={reports} />)
+    const icon = screen.getByRole('button', { name: 'Manage reports' })
+    fireEvent.click(icon)
+    click(choice)
+    rerender(<Desk seed={reports} sharedRuns={newer} />)
+    const dialog = screen.getByRole('dialog', { name: choice + '?' })
+    if (choice === 'Clear all reports') {
+      expect(dialog.textContent).toContain('2 saved reports')
+      expect(dialog.textContent).toContain('all checklist results, notes and pending items')
+    } else {
+      expect(dialog.textContent).toContain('Regular report printed Dec 3, 2026')
+      expect(dialog.textContent).toContain('will return to the queue for the next regular restock')
+    }
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: choice }))
+    })
+    expect(undoNewest.mock.calls).toEqual(choice === 'Undo newest report' ? [[reports[1]]] : [])
+    expect(clearReports.mock.calls).toEqual(choice === 'Clear all reports' ? [[reports]] : [])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(icon)
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Printed run' }).options).toHaveLength(3)
+  })
+
   it('pages 25 lines at a time and searches the full part by printed number or game name', () => {
     const items = Array.from({length:312}, (_, i) => row('Game ' + (i + 1), {section:i >= 306 ? 'verify' : 'regular'}))
     render(<Desk seed={[run('long',items)]} />)
