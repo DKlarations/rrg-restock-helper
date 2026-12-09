@@ -420,16 +420,12 @@ export default function ChecklistDesk({ runs, selectedId, onSelect, onReprint, o
         <button className="secondary-button" type="button" disabled={actions.busy} onClick={() => onReprint(run.id)}><Printer size={17} aria-hidden="true" />Reprint</button>
       </div>
         {onNextRegular && <button className="primary-button" type="button" disabled={actions.busy} onClick={onNextRegular}>{nextRegularReady ? 'Next regular print' : 'Prepare next restock'}</button>}</div>}</header>
-    {!run?.closed && !run?.consumed && <p className="desk-completion-instruction">
-      {!run && <>Choose <strong>Print Restock List</strong> to start a checklist. </>}
-      The person who prints the report should complete its checklist the same day.
-    </p>}
-    {run && <>
+    {run ? <>
       <label className="desk-packet">Printed run<select ref={pickerRef} value={run.id} onChange={event => onSelect(event.currentTarget.value)}>
         {runs.map(option => <option key={option.id} value={option.id}>{option.kind === 'additional' ? 'Additional' : 'Regular'} · {formatChecklistTimestamp(option.printedAt)}{option.closed || option.consumed ? ' · Finished' : ''}</option>)}
       </select></label>
       <RunDesk key={run.id} run={run} {...actions} />
-    </>}
+    </> : <p className="desk-empty">Choose <strong>Print Restock List</strong> to start a checklist.</p>}
     {action && <dialog ref={dialogRef} className="desk-delete-dialog" aria-labelledby="desk-delete-title" aria-describedby={action.kind === 'choose' ? undefined : 'desk-delete-description'}
       onCancel={event => { event.preventDefault(); if (!deleting) closeDelete() }}>
       <PanelReveal open animateOnMount>

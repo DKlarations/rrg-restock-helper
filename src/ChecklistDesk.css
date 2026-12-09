@@ -14,8 +14,6 @@
 .desk-header, .desk-progress, .desk-bottom, .desk-filter-bar, .desk-page { justify-content: space-between; }
 .desk-header { margin-bottom: 16px; }
 .desk-header h2 { margin: 0; font-size: clamp(1.35rem, 3cqi, 1.7rem); }
-.desk-completion-instruction { margin: 0; color: var(--blue-200); font-size: .94rem; line-height: 1.45; }
-.desk-completion-instruction + .desk-packet { margin-top: 12px; }
 .desk-print-actions, .desk-delete-actions { display: flex; gap: 9px; }
 .desk-header .desk-print-actions .desk-delete-icon {
   flex: 0 0 42px; width: 42px; padding: 0; color: #ffc3bd; border-color: #88545a;

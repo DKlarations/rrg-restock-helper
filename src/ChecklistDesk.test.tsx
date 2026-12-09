@@ -74,20 +74,14 @@ function openItem(item: string) {
 const search = (value: string) => fireEvent.change(screen.getByRole('searchbox'), {target:{value}})
 
 describe('Search and mark paper checklist', () => {
-  it('shows how to start in an empty queue and gives the same-day reminder for each open report', () => {
+  it('shows how to start a checklist only while the queue is empty', () => {
     const { rerender } = render(<Desk seed={[]} />)
-    const reminder = /the person who prints the report should complete its checklist the same day/i
-    expect(screen.getByText(reminder).textContent).toContain('Choose Print Restock List to start a checklist.')
-    const reports = [run('first', [row('Hive')]), run('extra', [row('Azul')], {kind:'additional'}),
-      run('finished', [row('Catan')], {closed:true})]
-    rerender(<Desk seed={[]} sharedRuns={reports} />)
-    expect(screen.getByText(reminder).textContent).not.toContain('Choose Print Restock List')
-    const picker = screen.getByLabelText('Printed run')
-    fireEvent.change(picker, {target:{value:'extra'}})
-    expect(screen.getByText(reminder)).toBeTruthy()
-    fireEvent.change(picker, {target:{value:'finished'}})
-    expect(screen.queryByText(reminder)).toBeNull()
-    expect(screen.getByText('Checklist finished')).toBeTruthy()
+    const desk = screen.getByRole('region', {name:'Checklist Confirmation'})
+    const startHint = 'Choose Print Restock List to start a checklist.'
+    expect(desk.textContent).toContain(startHint)
+    rerender(<Desk seed={[]} sharedRuns={[run('first', [row('Hive')])]} />)
+    expect(desk.textContent).not.toContain(startHint)
+    expect(within(desk).getByRole('searchbox')).toBeTruthy()
   })
 
   it('offers two report actions and lets staff cancel at either step', () => {
