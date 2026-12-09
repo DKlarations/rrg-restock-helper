@@ -18,6 +18,7 @@ export async function openLocalDesk(directory = defaultDirectory()) {
   db.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS checklist_data (desk TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (desk,field))')
   const read = db.prepare('SELECT value FROM checklist_data WHERE desk=? AND field=?')
   const write = db.prepare('INSERT INTO checklist_data (desk,field,value) VALUES (?,?,?) ON CONFLICT(desk,field) DO UPDATE SET value=excluded.value')
+  const reserve = db.prepare('INSERT INTO checklist_data (desk,field,value) VALUES (?,?,?) ON CONFLICT(desk,field) DO NOTHING')
   const remove = db.prepare('DELETE FROM checklist_data WHERE desk=? AND field=?')
   function get(desk, field) {
     const entry = read.get(desk, field)
@@ -27,7 +28,9 @@ export async function openLocalDesk(directory = defaultDirectory()) {
   return {
     manifest,
     run: (desk, id) => get(desk, 'run:' + id),
-    commit(desk, expected, next, changes, removed) {
+    teamsReceipt: (desk, id) => get(desk, 'teams:' + id),
+    saveTeamsReceipt: (desk, id, receipt) => write.run(desk, 'teams:' + id, JSON.stringify(receipt)),
+    commit(desk, expected, next, changes, removed, reservation) {
       db.exec('BEGIN IMMEDIATE')
       try {
         if (manifest(desk).revision !== expected) {
@@ -36,9 +39,12 @@ export async function openLocalDesk(directory = defaultDirectory()) {
         }
         for (const run of changes) write.run(desk, 'run:' + run.id, JSON.stringify({version: next.revision, run}))
         for (const id of removed) remove.run(desk, 'run:' + id)
+        const reserved = reservation
+          ? reserve.run(desk, 'teams:' + reservation.id, JSON.stringify(reservation.receipt)).changes === 1
+          : false
         write.run(desk, 'manifest', JSON.stringify(next))
         db.exec('COMMIT')
-        return true
+        return {reserved}
       } catch (error) {
         db.exec('ROLLBACK')
         throw error

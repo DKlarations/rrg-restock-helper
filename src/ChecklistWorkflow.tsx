@@ -153,14 +153,6 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     }
     return saved
   }
-  async function finish(id: string) {
-    await desk.transact(history => {
-      const run = history.find(item => item.id === id)
-      if (!run || run.closed) return null
-      if (pendingLines(run)) throw new Error('Every line needs a result before finishing this checklist.')
-      return history.map(item => item.id === id ? {...item,closed:true} : item)
-    })
-  }
   return <>
     <section ref={panelRef} tabIndex={-1} className="checklist-workflow no-print" aria-label="Paper checklist workspace" id="paper-checklists">
       {emptyAfterDelete && <p ref={deletedNotice} tabIndex={-1} role="status">{emptyNotice}</p>}
@@ -173,11 +165,12 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
         </div>
       </div>}
       {desk.error && <div className="checklist-storage-error" role="status"><strong>Shared checklist</strong><p>{desk.error}</p><button type="button" className="secondary-button" onClick={() => void desk.retry()}>{desk.conflicted?'Discard unsaved edits & load shared results':'Retry shared checklist'}</button></div>}
+      {desk.teamsNotice?.runId === selectedId && <div className="checklist-storage-error" role="status"><strong>Teams notification</strong><p>{desk.teamsNotice.text}</p></div>}
       {!desk.ready && !desk.error && <p className="checklist-sync-status" role="status">Loading shared checklists…</p>}
       {desk.ready && <ChecklistDesk runs={desk.runs} selectedId={selectedId} onSelect={setSelected}
         nextRegularReady={!!report && !issued && !repeatContext?.handledFileNames.length}
         onNextRegular={() => { if (report && !issued && !repeatContext?.handledFileNames.length) void createOrReprint(); else onPrepare() }}
-        onUpdateResult={desk.updateResult} onNote={desk.updateNote} onFinish={finish}
+        onUpdateResult={desk.updateResult} onNote={desk.updateNote} onFinish={desk.finishChecklist}
         onMarkRemainingFound={desk.markRemainingFound} onUndoBulkFound={desk.undoBulkFound}
         onUndoNewest={run => finishQueueAction(desk.undoNewest(run), 'Newest report undone. No saved reports.')}
         onClearReports={runs => finishQueueAction(desk.clearReports(runs), 'Report queue cleared. No saved reports.')}

@@ -5,6 +5,11 @@ import type { ChecklistResult, ChecklistRun } from './lib/checklistTypes'
 
 type Snapshot = Awaited<ReturnType<typeof loadDesk>>
 type Edit = (runs: ChecklistRun[]) => ChecklistRun[]
+type TransactionOptions = {
+  finishRunId?: string
+  alreadyApplied?: (runs: ChecklistRun[]) => boolean
+  committedAfterLostReply?: (runs: ChecklistRun[]) => boolean
+}
 const empty: ChecklistResult = { status: '', count: null, note: '' }
 const outcome = (r: ChecklistResult) => JSON.stringify([r.status, r.count, r.autoUnchecked ?? false])
 
@@ -41,6 +46,7 @@ export default function useChecklistDesk() {
   const [saving, setSaving] = useState(false)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
+  const [teamsNotice, setTeamsNotice] = useState<{runId: string; text: string} | null>(null)
   const [conflicted, setConflicted] = useState(false)
   const saved = useRef<Snapshot | null>(null)
   const projected = useRef<ChecklistRun[]>([])
@@ -184,8 +190,7 @@ export default function useChecklistDesk() {
   }
   async function transact(
     change: (history: ChecklistRun[]) => ChecklistRun[] | null,
-    alreadyApplied?: (history: ChecklistRun[]) => boolean,
-    committedAfterLostReply = alreadyApplied,
+    { finishRunId, alreadyApplied, committedAfterLostReply = alreadyApplied }: TransactionOptions = {},
   ) {
     if (locked.current) return false
     locked.current = true
@@ -199,7 +204,9 @@ export default function useChecklistDesk() {
         const updated = change(latest.runs)
         if (updated === null) return false
         try {
-          accept(await saveDesk(latest.revision, updated))
+          const next = await saveDesk(latest.revision, updated, finishRunId)
+          accept(next)
+          if (finishRunId) setTeamsNotice(next.teamsNotice ? {runId:finishRunId, text:next.teamsNotice} : null)
           break
         } catch (problem) {
           // Only replay actions with an identifiable, idempotent effect. Printing
@@ -231,6 +238,16 @@ export default function useChecklistDesk() {
       setWorking(false)
     }
   }
+  function finishChecklist(id: string) {
+    return transact(history => {
+      const run = history.find(item => item.id === id)
+      if (!run || run.closed || run.consumed) return null
+      if (!run.rows.length || run.rows.some(row => !run.results[row.id]?.status)) {
+        throw new Error('Every line needs a result before finishing this checklist.')
+      }
+      return history.map(item => item === run ? {...run, closed:true} : item)
+    }, {finishRunId:id})
+  }
   async function undoNewest(confirmed: ChecklistRun) {
     if (conflicted) return false
     const snapshot = JSON.stringify(confirmed)
@@ -239,7 +256,7 @@ export default function useChecklistDesk() {
         throw new Error('The newest report changed. Review the shared reports before undoing the latest print.')
       }
       return undoNewestChecklistRun(history)
-    }, undefined, history => history.every(run => run.id !== confirmed.id))
+    }, {committedAfterLostReply: history => history.every(run => run.id !== confirmed.id)})
   }
   async function clearReports(confirmed: ChecklistRun[]) {
     if (conflicted || !confirmed.length) return false
@@ -250,7 +267,7 @@ export default function useChecklistDesk() {
         throw new Error('The report queue changed. Review the shared reports before clearing the queue.')
       }
       return []
-    }, undefined, history => history.every(run => !ids.has(run.id)))
+    }, {committedAfterLostReply: history => history.every(run => !ids.has(run.id))})
   }
   function changeRun(runId: string, change: (run: ChecklistRun) => ChecklistRun, applied: (run: ChecklistRun) => boolean) {
     return transact(history => {
@@ -258,7 +275,7 @@ export default function useChecklistDesk() {
       if (!run) return null
       const next = change(run)
       return next === run ? null : history.map(item => item === run ? next : item)
-    }, history => history.some(run => run.id === runId && applied(run)))
+    }, {alreadyApplied: history => history.some(run => run.id === runId && applied(run))})
   }
   async function markRemainingFound(runId: string, part: number) {
     const run = projected.current.find(item => item.id === runId)
@@ -293,5 +310,5 @@ export default function useChecklistDesk() {
       await flush().catch(() => {})
     } else await reload()
   }
-  return { runs, ready, saving, working, error, conflicted, retry, updateResult, updateNote, transact, undoNewest, clearReports, markRemainingFound, undoBulkFound }
+  return { runs, ready, saving, working, error, teamsNotice, conflicted, retry, updateResult, updateNote, transact, finishChecklist, undoNewest, clearReports, markRemainingFound, undoBulkFound }
 }

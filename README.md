@@ -34,6 +34,18 @@ Open the regular Restockulator URL on any computer to see the same saved Soft ch
 
 Checklist saves use a desk revision. A concurrent edit is checked against the latest saved version before the app accepts the next write. Shared data includes checklist rows, notes, results and print metadata. Source CSV contents stay in the browser.
 
+### Inventory Not Found posts in Teams
+
+**Finish checklist** sends one card to **Restock** when a regular or Additional Soft run has confirmed misses. The card covers all parts and groups items by category. **Not found** contributes the requested pull quantity. For **Confirmed no more stock**, only the missing remainder counts. A **Confirmed out** verification contributes its outstanding pull quantity if it has one. Runs with no confirmed misses finish silently. **Couldn't check**, **Still need to verify**, reprints and carry-forward actions do not trigger posts. The heading uses the Central date the checklist was finished.
+
+The production destination is **The Hub → Restock**. Derek Knabenbauer owns the workflow under his Red Raccoon Games account. To manage it, open the channel menu, choose **Workflows**, and select **Restockulator - Inventory Not Found** under **Your workflows**. [Open the Restock channel](https://teams.cloud.microsoft/l/channel/19%3A2f088eb25421433ab8cd83083398c777%40thread.tacv2/Restock?groupId=11b0973c-d0e5-4263-a468-20c733868c15&tenantId=b76f36c9-cb4c-48d2-864c-eb1a6617b718)
+
+The workflow uses Microsoft’s **Send webhook alerts to a channel** template. The server sends a `message` envelope containing one Adaptive Card attachment to the private workflow URL. Teams displays the card as a post from **Workflows**. [Microsoft’s setup guide](https://support.microsoft.com/en-us/workflows/send-messages-in-teams-using-incoming-webhooks) · [Teams webhook payload reference](https://learn.microsoft.com/en-us/connectors/teams/#when-a-teams-webhook-request-is-received)
+
+If the workflow URL changes, update the server-side **Production** secret `RESTOCKULATOR_TEAMS_WEBHOOK_URL` and redeploy the Restockulator. [Vercel project environment settings](https://vercel.com/dklarations-projects/rrg-restock-helper/settings/environment-variables)
+
+To verify delivery, check the next finished run with a confirmed miss against the workflow run history and the card in **Restock**. A successful webhook response means the workflow accepted the request. If delivery is uncertain, check both places before posting manually. Checklist results remain saved if the workflow is unavailable.
+
 ## Additional Soft restocks
 
 The optional **Subtract already-handled sales** control starts off. Leave it off to use the existing Soft upload, calculation, and printing workflow.

@@ -84,6 +84,28 @@ it('flushes queued edits before finishing and refuses to finish while a save fai
   expect(shared.runs[0]).toMatchObject({note:'Checked upstairs',closed:true})
 })
 
+it('sends the finish action once after all results are saved and keeps a Teams warning separate from a save failure', async () => {
+  const desk = await open()
+  act(() => desk.current.updateResult('run','Azul',missing))
+  await act(async () => { expect(await desk.current.finishChecklist('run')).toBe(false) })
+  expect(saveDesk).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(saveDesk).mock.calls[0][2]).toBeUndefined()
+  expect(shared.runs[0].closed).toBe(false)
+
+  const notice = 'Checklist finished. Verify the Teams workflow.'
+  vi.mocked(saveDesk).mockImplementation(async (revision,runs,finishRunId) => ({
+    ...write(revision,runs), teamsNotice:finishRunId ? notice : undefined,
+  }))
+  act(() => desk.current.updateResult('run','Catan',found))
+  await act(async () => { expect(await desk.current.finishChecklist('run')).toBe(true) })
+  expect(vi.mocked(saveDesk).mock.calls.map(call => call[2])).toEqual([undefined,undefined,'run'])
+  expect(shared.runs[0]).toMatchObject({closed:true,results:{Azul:missing,Catan:found}})
+  expect(desk.current.error).toBe('')
+  expect(desk.current.teamsNotice).toEqual({runId:'run', text:notice})
+  await act(async () => { expect(await desk.current.finishChecklist('run')).toBe(false) })
+  expect(saveDesk).toHaveBeenCalledTimes(3)
+})
+
 it.each(['undo','clear'])('refuses to %s when another computer adds a newer report during confirmation', async action => {
   const desk = await open()
   act(() => desk.current.updateNote('run', 'Wrong report'))

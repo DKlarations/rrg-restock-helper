@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
 import { mkdtemp, rmdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -20,11 +20,13 @@ const packet = {
 }
 
 describe('shared checklist API', () => {
-  let folder, store, server, url
+  let folder, store, server, url, env, webhook
   beforeEach(async () => {
     folder = await mkdtemp(join(tmpdir(),'restockulator-storage-test-'))
     store = await openLocalDesk(folder)
-    server = createServer(checklistHandler(() => store))
+    env = {}
+    webhook = vi.fn(async () => new Response(null, {status:202}))
+    server = createServer(checklistHandler(() => store, {env,request:webhook}))
     await new Promise(resolve => server.listen(0,'127.0.0.1',resolve))
     url = 'http://127.0.0.1:' + server.address().port + '/api/checklists'
   })
@@ -35,6 +37,101 @@ describe('shared checklist API', () => {
   })
   const save = (body, headers = {}) => fetch(url,{method:'PUT',headers:{'Content-Type':'application/json', ...headers},body:JSON.stringify(body)})
   const read = async (path = '') => (await fetch(url + path)).json()
+  const publicDesk = 'public-shared-v1'
+  const finish = (revision, run) => save({revision, ids:[run.id], changes:[run], finishRunId:run.id})
+  const missing = {...packet,closed:true,results:{'regular-1':{status:'miss',count:null,note:''}}}
+  const issue = (run = packet) => save({revision:0,ids:[run.id],changes:[run]})
+
+  it('reserves once at commit before submitting and retains the receipt across competing finishes, removal and restoration', async () => {
+    env.RESTOCKULATOR_TEAMS_WEBHOOK_URL = 'https://workflow.example.invalid/submit'
+    webhook.mockImplementation(async (_url, options) => {
+      expect(store.run(publicDesk,packet.id).run.closed).toBe(true)
+      expect(store.teamsReceipt(publicDesk,packet.id).status).toBe('reserved')
+      expect(options.redirect).toBe('error')
+      expect(JSON.parse(options.body).type).toBe('message')
+      return new Response(null, {status:202})
+    })
+    expect((await issue()).status).toBe(200)
+    const writes = await Promise.all([finish(1,missing),finish(1,missing)])
+    expect(writes.map(result => result.status).sort()).toEqual([200,409])
+    expect(await writes.find(result => result.status === 200).json()).toEqual({revision:2,entries:[{id:packet.id,version:2}]})
+    expect(webhook).toHaveBeenCalledTimes(1)
+    const receipt = store.teamsReceipt(publicDesk,packet.id)
+    expect(receipt).toMatchObject({status:'accepted',httpStatus:202})
+    expect((await save({revision:2,ids:[],changes:[]})).status).toBe(200)
+    store.close()
+    store = await openLocalDesk(folder)
+    expect(store.teamsReceipt(publicDesk,packet.id)).toEqual(receipt)
+    expect((await save({revision:3,ids:[packet.id],changes:[packet]})).status).toBe(200)
+    expect((await finish(4,missing)).status).toBe(200)
+    expect(webhook).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects incomplete, new, auto-filled, handoff and changed-paper finish requests', async () => {
+    expect((await finish(0,missing)).status).toBe(400)
+    expect((await issue()).status).toBe(200)
+    for (const invalid of [{...packet,closed:true}, {...missing,consumed:true}, {...missing,rows:[]},
+      {...missing,results:{'regular-1':{status:'skip',count:null,autoUnchecked:true,note:''}}}]) {
+      expect((await finish(1,invalid)).status).toBe(400)
+    }
+    // Legacy saves and handing off a prior run carry no explicit finish intent.
+    expect((await save({revision:1,ids:[packet.id],changes:[{...missing,consumed:true}]})).status).toBe(200)
+    expect((await finish(2,missing)).status).toBe(400)
+    expect(webhook).not.toHaveBeenCalled()
+    expect(store.teamsReceipt(publicDesk,packet.id)).toBeNull()
+  })
+
+  it('finishes without a post or warning when there are no confirmed missing items', async () => {
+    await issue()
+    const found = {...missing,results:{'regular-1':{status:'found',count:2,note:''}}}
+    const completed = await finish(1,found)
+    expect(completed.status).toBe(200)
+    expect(await completed.json()).not.toHaveProperty('teamsNotice')
+    expect(webhook).not.toHaveBeenCalled()
+    expect(store.teamsReceipt(publicDesk,packet.id)).toBeNull()
+  })
+
+  it.each([
+    ['not-configured', undefined, /not configured/],
+    ['invalid-url', 'http://workflow.example.invalid', /URL is invalid/],
+    ['too-large', 'https://workflow.example.invalid', /size limit/],
+  ])('persists a saved checklist and a %s receipt without making a webhook request', async (status, url, notice) => {
+    env.RESTOCKULATOR_TEAMS_WEBHOOK_URL = url
+    const rows = status === 'too-large' ? [{...packet.rows[0],item:'A'.repeat(29*1024)}] : packet.rows
+    await issue({...packet,rows})
+    const completed = await finish(1,{...missing,rows})
+    expect(completed.status).toBe(200)
+    expect((await completed.json()).teamsNotice).toMatch(notice)
+    expect(store.teamsReceipt(publicDesk,packet.id).status).toBe(status)
+    expect((await read('?run=morning&version=2')).closed).toBe(true)
+    expect(webhook).not.toHaveBeenCalled()
+  })
+
+  it.each(['timeout','HTTP error'])('preserves a completed run after %s and never retries an ambiguous delivery', async failure => {
+    env.RESTOCKULATOR_TEAMS_WEBHOOK_URL = 'https://workflow.example.invalid'
+    if (failure === 'timeout') webhook.mockRejectedValueOnce(new Error('timeout'))
+    else webhook.mockResolvedValueOnce(new Response(null,{status:503}))
+    await issue()
+    const completed = await finish(1,missing)
+    expect(completed.status).toBe(200)
+    expect((await completed.json()).teamsNotice).toMatch(/delivery is unconfirmed/)
+    expect(store.teamsReceipt(publicDesk,packet.id).status).toBe('unconfirmed')
+    await save({revision:2,ids:[packet.id],changes:[packet]})
+    expect((await (await finish(3,missing)).json()).teamsNotice).toMatch(/delivery is unconfirmed/)
+    expect(webhook).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the successful finish and original reservation if the post-send receipt write fails', async () => {
+    env.RESTOCKULATOR_TEAMS_WEBHOOK_URL = 'https://workflow.example.invalid'
+    await issue()
+    vi.spyOn(store,'saveTeamsReceipt').mockImplementationOnce(() => { throw new Error('offline') })
+    const completed = await finish(1,missing)
+    expect(completed.status).toBe(200)
+    expect((await completed.json()).teamsNotice).toMatch(/receipt could not be saved/)
+    expect(store.teamsReceipt(publicDesk,packet.id).status).toBe('reserved')
+    expect((await read('?run=morning&version=2')).closed).toBe(true)
+    expect(webhook).toHaveBeenCalledTimes(1)
+  })
 
   it('serves the same public desk to readers and writers without pairing or cookies', async () => {
     expect(await read()).toEqual({revision:0,entries:[]})

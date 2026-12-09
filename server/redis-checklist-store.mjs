@@ -7,10 +7,11 @@ local revision = redis.call('HGET',KEYS[1],'revision') or '0'
 if revision ~= ARGV[1] then return 0 end
 local pairsCount = tonumber(ARGV[4])
 for i = 1,pairsCount do
-  redis.call('HSET',KEYS[1],ARGV[3 + i*2],ARGV[4 + i*2])
+  redis.call('HSET',KEYS[1],ARGV[5 + i*2],ARGV[6 + i*2])
 end
-for i = 5 + pairsCount*2,#ARGV do redis.call('HDEL',KEYS[1],ARGV[i]) end
+for i = 7 + pairsCount*2,#ARGV do redis.call('HDEL',KEYS[1],ARGV[i]) end
 redis.call('HSET',KEYS[1],'manifest',ARGV[3],'revision',ARGV[2])
+if ARGV[5] ~= '' and redis.call('HSETNX',KEYS[1],ARGV[5],ARGV[6]) == 1 then return 2 end
 return 1`
 
 export function redisDesk(env = process.env, request = fetch) {
@@ -38,11 +39,14 @@ export function redisDesk(env = process.env, request = fetch) {
   return {
     manifest: async desk => await get(desk,'manifest') ?? emptyManifest(),
     run: (desk, id) => get(desk,'run:' + id),
-    async commit(desk, expected, next, changes, removed) {
+    teamsReceipt: (desk, id) => get(desk,'teams:' + id),
+    saveTeamsReceipt: (desk, id, receipt) => command(['HSET',key(desk),'teams:' + id,JSON.stringify(receipt)]),
+    async commit(desk, expected, next, changes, removed, reservation) {
       const pairs = changes.flatMap(run => ['run:' + run.id, JSON.stringify({version:next.revision,run})])
       const value = await command(['EVAL',commitScript,'1',key(desk),String(expected),String(next.revision),
-        JSON.stringify(next),String(changes.length),...pairs,...removed.map(id => 'run:' + id)])
-      return value === 1
+        JSON.stringify(next),String(changes.length),reservation ? 'teams:' + reservation.id : '',
+        reservation ? JSON.stringify(reservation.receipt) : '',...pairs,...removed.map(id => 'run:' + id)])
+      return value === 0 ? false : {reserved:value === 2}
     },
   }
 }

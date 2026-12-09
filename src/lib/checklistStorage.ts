@@ -1,7 +1,7 @@
 import type { ChecklistRun } from './checklistTypes'
 
-type Manifest = { revision: number; entries: Array<{id: string; version: number}> }
-type Desk = {revision: number; runs: ChecklistRun[]}
+type Manifest = { revision: number; entries: Array<{id: string; version: number}>; teamsNotice?: string }
+type Desk = {revision: number; runs: ChecklistRun[]; teamsNotice?: string}
 type CachedRun = { version: number; json: string; run: ChecklistRun }
 
 let seenRevision = -1
@@ -70,7 +70,7 @@ export async function loadDesk(): Promise<Desk> {
   }
 }
 
-export async function saveDesk(revision: number, runs: ChecklistRun[]): Promise<Desk> {
+export async function saveDesk(revision: number, runs: ChecklistRun[], finishRunId?: string): Promise<Desk> {
   if (seenRevision !== revision && !(seenRevision === -1 && revision === 0)) throw new DeskConflict()
   const next = new Map<string, CachedRun>()
   const changes: ChecklistRun[] = []
@@ -83,9 +83,9 @@ export async function saveDesk(revision: number, runs: ChecklistRun[]): Promise<
       next.set(run.id, {version:revision + 1, json, run})
     }
   }
-  const manifest = await request<Manifest>('', JSON.stringify({revision, ids:runs.map(run => run.id), changes}))
+  const manifest = await request<Manifest>('', JSON.stringify({revision, ids:runs.map(run => run.id), changes, finishRunId}))
   if (seenRevision > manifest.revision) throw new DeskConflict()
   seenRevision = manifest.revision
   known = next
-  return {revision:manifest.revision, runs}
+  return {revision:manifest.revision, runs, teamsNotice:manifest.teamsNotice}
 }

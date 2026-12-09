@@ -60,3 +60,20 @@ it('sends only changed packets and surfaces a conflicting save without overwriti
   expect(headers.has('Authorization')).toBe(false)
   expect(network).toHaveBeenCalledTimes(3)
 })
+
+it('sends the explicit finish action and reads a Teams advisory alongside the saved revision', async () => {
+  const run = {id:'morning', closed:false} as ChecklistRun
+  const teamsNotice = 'Checklist finished. Check the Restock workflow.'
+  const json = (value: unknown) => new Response(JSON.stringify(value), {headers:{'Content-Type':'application/json'}})
+  const network = vi.fn()
+    .mockResolvedValueOnce(json({revision:1, entries:[{id:run.id, version:1}]}))
+    .mockResolvedValueOnce(json(run))
+    .mockResolvedValueOnce(json({revision:2, entries:[{id:run.id, version:2}], teamsNotice}))
+  vi.stubGlobal('fetch', network)
+  const {loadDesk, saveDesk} = await import('./checklistStorage')
+  const desk = await loadDesk()
+  const closed = {...desk.runs[0], closed:true}
+  const saved = await saveDesk(desk.revision, [closed], closed.id)
+  expect(JSON.parse(network.mock.calls[2][1].body)).toEqual({revision:1, ids:[closed.id], changes:[closed], finishRunId:closed.id})
+  expect(saved).toEqual({revision:2, runs:[closed], teamsNotice})
+})

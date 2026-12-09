@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from 'node:util'
 import { validId, validUpdate } from './checklist-data.mjs'
+import { deliverRestockTeams, prepareRestockTeams, teamsNotice } from './restock-teams-delivery.mjs'
 
 // Legacy private desks use SHA-256 hex identifiers. Never reuse one as the public desk.
 const desk = 'public-shared-v1'
@@ -37,7 +39,26 @@ async function readBody(req) {
   catch { throw new ChecklistError(400, 'Invalid checklist JSON.') }
 }
 
-export function checklistHandler(getStore) {
+async function finishDelivery(store, body, prior, webhookUrl) {
+  const id = body.finishRunId
+  if (!id) return null
+  const run = body.changes.find(change => change.id === id)
+  if (!prior.has(id) || !run?.closed || run.consumed) {
+    throw new ChecklistError(400, 'Finish requires an existing open checklist.')
+  }
+  const stored = await store.run(desk, id)
+  if (stored?.version !== prior.get(id)) throw new ChecklistError(409, conflict)
+  if (stored.run.closed || stored.run.consumed || !isDeepStrictEqual(stored.run.rows, run.rows)) {
+    throw new ChecklistError(400, 'Finish requires the open checklist with its original printed lines.')
+  }
+  if (!run.rows.length || !run.rows.every(row => Object.hasOwn(run.results, row.id)
+    && run.results[row.id].status && !run.results[row.id].autoUnchecked)) {
+    throw new ChecklistError(400, 'Every checklist line needs a recorded result before finishing.')
+  }
+  return prepareRestockTeams(run, new Date(), webhookUrl)
+}
+
+export function checklistHandler(getStore, {env = process.env, request = fetch} = {}) {
   return async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store')
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -78,8 +99,20 @@ export function checklistHandler(getStore) {
       const revision = before.revision + 1
       const next = {revision, entries: body.ids.map(id => ({id, version: changed.has(id) ? revision : prior.get(id)}))}
       const removed = before.entries.filter(entry => !ids.has(entry.id)).map(entry => entry.id)
-      if (!await store.commit(desk, before.revision, next, body.changes, removed)) throw new ChecklistError(409, conflict)
-      res.end(JSON.stringify(next))
+      const id = body.finishRunId
+      const delivery = await finishDelivery(store, body, prior, env.RESTOCKULATOR_TEAMS_WEBHOOK_URL)
+      const reservation = delivery ? {id, receipt:delivery.receipt} : null
+      const committed = await store.commit(desk, before.revision, next, body.changes, removed, reservation)
+      if (!committed) throw new ChecklistError(409, conflict)
+      let notice
+      if (delivery && committed.reserved) {
+        notice = await deliverRestockTeams(store, desk, id, delivery, request)
+      } else if (delivery) {
+        // A reopened run retains its first reservation, even across queue clears.
+        try { notice = teamsNotice(await store.teamsReceipt(desk, id)) }
+        catch { notice = teamsNotice(null) }
+      }
+      res.end(JSON.stringify({...next, teamsNotice:notice}))
     } catch (error) {
       res.statusCode = error instanceof ChecklistError ? error.status : 503
       res.end(JSON.stringify({error: error instanceof ChecklistError ? error.message : 'Shared checklist storage is unavailable. Check the server storage configuration and try again.'}))

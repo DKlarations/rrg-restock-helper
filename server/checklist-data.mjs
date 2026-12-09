@@ -43,7 +43,7 @@ export const validRun = shape({
 })
 
 export function validUpdate(body) {
-  return shape({revision: natural, ids: arrayOf(validId), changes: arrayOf(validRun)})(body) &&
+  return shape({revision: natural, ids: arrayOf(validId), changes: arrayOf(validRun), finishRunId: optional(validId)})(body) &&
     new Set(body.ids).size === body.ids.length &&
     new Set(body.changes.map(run => run.id)).size === body.changes.length
 }
