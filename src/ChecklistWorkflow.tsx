@@ -172,6 +172,7 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
         onNextRegular={() => { if (report && !issued && !repeatContext?.handledFileNames.length) void createOrReprint(); else onPrepare() }}
         onUpdateResult={desk.updateResult} onNote={desk.updateNote} onFinish={desk.finishChecklist}
         onMarkRemainingFound={desk.markRemainingFound} onUndoBulkFound={desk.undoBulkFound}
+        onMarkRemainingVerifyOut={desk.markRemainingVerifyOut} onUndoBulkVerifyOut={desk.undoBulkVerifyOut}
         onUndoNewest={run => finishQueueAction(desk.undoNewest(run), 'Newest report undone. No saved reports.')}
         onClearReports={runs => finishQueueAction(desk.clearReports(runs), 'Report queue cleared. No saved reports.')}
         onReprint={id => {const run=desk.runs.find(item=>item.id===id);if(run)printSaved({...run})}}

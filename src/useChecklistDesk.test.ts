@@ -269,3 +269,52 @@ it('never expands a displayed bulk selection or undoes a newer bulk action from 
   expect(shared.runs[0].results.Catan.bulkFoundId).toBe('newer')
   expect(shared.revision).toBe(revision)
 })
+
+it('rebases bulk Confirmed out over concurrent results while keeping its original selection and the checklist open', async () => {
+  const run = shared.runs[0]
+  const verify = { ...run.rows[0], section:'verify' as const }
+  run.parts = 2
+  run.rows = [verify, { ...verify, id:'Catan', part:2 }, { ...verify, id:'Already answered' }]
+  run.results['Already answered'] = { status:'recheck', count:null, note:'' }
+  const desk = await open()
+  const foundStock: ChecklistResult = {status:'verify-found',count:2,note:'Shelf B'}
+  vi.mocked(saveDesk).mockImplementationOnce(async (revision, runs) => {
+    otherDevice({results:{Catan:foundStock,Azul:{status:'',count:null,note:'Shelf A'}}})
+    return write(revision, runs)
+  })
+  await act(async () => { expect(await desk.current.markRemainingVerifyOut('run')).toBe(true) })
+  const batch = shared.runs[0].lastBulkConfirmedOut
+  expect(batch).toBeTruthy()
+  expect(shared.runs[0].results).toEqual({
+    Azul:{status:'out',count:0,note:'Shelf A',bulkConfirmedOutId:batch}, Catan:foundStock,
+  })
+  expect(shared.runs[0].closed).toBe(false)
+  expect(vi.mocked(saveDesk).mock.calls.map(call => call[2])).toEqual([undefined,undefined])
+})
+
+it('recognizes lost bulk Confirmed out and undo replies and preserves a subsequent manual confirmation', async () => {
+  const run = shared.runs[0]
+  run.parts = 2
+  run.rows = run.rows.map((row, index) => ({...row,section:'verify',part:index+1}))
+  const desk = await open()
+  const loseReply = async (revision: number, runs: ChecklistRun[]) => {
+    write(revision, runs)
+    throw new Error('Response lost')
+  }
+  vi.mocked(saveDesk).mockImplementationOnce(loseReply)
+  await act(async () => { expect(await desk.current.markRemainingVerifyOut('run')).toBe(true) })
+  cleanup()
+  const reopened = await open()
+  const out: ChecklistResult = {status:'out',count:0,note:''}
+  act(() => {
+    reopened.current.updateResult('run','Azul',out)
+    reopened.current.updateResult('run','Catan',{...reopened.current.runs[0].results.Catan,note:'Moved shelf'})
+  })
+  await waitFor(() => expect(reopened.current.saving).toBe(false))
+  vi.mocked(saveDesk).mockImplementationOnce(loseReply)
+  await act(async () => { expect(await reopened.current.undoBulkVerifyOut('run')).toBe(true) })
+  expect(shared.runs[0].results).toEqual({Azul:out,Catan:{status:'',count:null,note:'Moved shelf'}})
+  expect(shared.runs[0].lastBulkConfirmedOut).toBeUndefined()
+  expect(reopened.current.error).toBe('')
+  expect(shared.revision).toBe(4)
+})

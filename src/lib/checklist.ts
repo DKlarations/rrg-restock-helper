@@ -28,6 +28,10 @@ export function canBulkFind(row: ChecklistRow, result?: ChecklistResult): boolea
   return row.section !== 'verify' && !result?.status && result?.count == null
 }
 
+export function canBulkConfirmOut(row: ChecklistRow, result?: ChecklistResult): boolean {
+  return row.section === 'verify' && !result?.status && result?.count == null && !result?.autoUnchecked
+}
+
 function markedByBatch(run: ChecklistRun, row: ChecklistRow, part: number, batch: string): boolean {
   const result = run.results[row.id]
   return (row.part ?? 1) === part && row.section !== 'verify' &&
@@ -51,19 +55,54 @@ export function markChecklistPullsFound(run: ChecklistRun, part: number, ids: Re
   return { ...run, results, lastBulkFound: { ...run.lastBulkFound, [part]: batch } }
 }
 
-export function undoChecklistPullsFound(run: ChecklistRun, part: number, batch: string): ChecklistRun {
-  if (run.closed || run.consumed || run.lastBulkFound?.[part] !== batch) return run
+function restoreBulkRows(run: ChecklistRun, matches: (row: ChecklistRow) => boolean, marker: 'bulkFoundId' | 'bulkConfirmedOutId') {
   const results = { ...run.results }
   for (const row of run.rows) {
-    if (!markedByBatch(run, row, part, batch)) continue
+    if (!matches(row)) continue
     const restored = { ...results[row.id], status: '' as const, count: null }
-    delete restored.bulkFoundId
+    delete restored[marker]
     if (restored.note || restored.reason || restored.autoUnchecked) results[row.id] = restored
     else delete results[row.id]
   }
+  return results
+}
+
+export function undoChecklistPullsFound(run: ChecklistRun, part: number, batch: string): ChecklistRun {
+  if (run.closed || run.consumed || run.lastBulkFound?.[part] !== batch) return run
+  const results = restoreBulkRows(run, row => markedByBatch(run, row, part, batch), 'bulkFoundId')
   const lastBulkFound = { ...run.lastBulkFound }
   delete lastBulkFound[part]
   return { ...run, results, lastBulkFound }
+}
+
+export function markChecklistVerifyOut(run: ChecklistRun, ids: ReadonlySet<string>, batch: string): ChecklistRun {
+  if (run.closed || run.consumed || run.lastBulkConfirmedOut === batch) return run
+  const eligible = run.rows.filter(row => ids.has(row.id) && canBulkConfirmOut(row, run.results[row.id]))
+  if (!eligible.length) return run
+  const results = { ...run.results }
+  for (const row of eligible) {
+    const original = results[row.id]
+    results[row.id] = { ...original, status: 'out', count: 0, note: original?.note ?? '', bulkConfirmedOutId: batch }
+  }
+  return { ...run, results, lastBulkConfirmedOut: batch }
+}
+
+function confirmedOutByBatch(run: ChecklistRun, row: ChecklistRow, batch: string): boolean {
+  const result = run.results[row.id]
+  return row.section === 'verify' && result?.status === 'out' && result.count === 0 && result.bulkConfirmedOutId === batch
+}
+
+export function canUndoBulkConfirmedOut(run: ChecklistRun): boolean {
+  const batch = run.lastBulkConfirmedOut
+  return !run.closed && !run.consumed && !!batch && run.rows.some(row => confirmedOutByBatch(run, row, batch))
+}
+
+export function undoChecklistVerifyOut(run: ChecklistRun, batch: string): ChecklistRun {
+  if (run.closed || run.consumed || run.lastBulkConfirmedOut !== batch) return run
+  const results = restoreBulkRows(run, row => confirmedOutByBatch(run, row, batch), 'bulkConfirmedOutId')
+  const restored = { ...run, results }
+  delete restored.lastBulkConfirmedOut
+  return restored
 }
 
 // Finishing an unfinished packet must preserve a partial count and its note.

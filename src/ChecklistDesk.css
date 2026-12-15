@@ -48,12 +48,12 @@
 .desk-progress span { white-space: nowrap; }
 .desk-columns { position: relative; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px; align-items: start; }
 .desk-side { min-width: 0; display: grid; gap: 12px; }
-.desk-index, .desk-inspector, .desk-missed { min-width: 0; background: var(--navy-900); border: 1px solid var(--line); border-radius: 9px; }
-.desk-index > header, .desk-missed > header, .desk-inspector > header {
+.desk-index, .desk-inspector, .desk-missed, .desk-verify { min-width: 0; background: var(--navy-900); border: 1px solid var(--line); border-radius: 9px; }
+.desk-index > header, .desk-missed > header, .desk-inspector > header, .desk-verify > header {
   min-height: 40px; padding: 6px 12px; background: var(--navy-800); border-bottom: 1px solid var(--line);
   border-radius: 8px 8px 0 0;
 }
-.desk-index h3, .desk-missed h3, .desk-inspector h3 { margin: 0; font-size: 1rem; }
+.desk-index h3, .desk-missed h3, .desk-inspector h3, .desk-verify h3 { margin: 0; font-size: 1rem; }
 .desk-inspector > header > span, .desk-missed > header > span { margin-left: auto; color: var(--blue-200); font-size: .8rem; font-variant-numeric: tabular-nums; }
 .desk-search-tools { padding: 12px 12px 8px; }
 .desk-search-label { display: grid; gap: 4px; color: var(--muted); font-size: .8rem; font-weight: 650; }
@@ -95,7 +95,9 @@
 .desk-inspector > header { gap: 5px; }
 .checklist-desk button:disabled { opacity: .5; }
 .desk-bulk { padding: 10px 12px; border-bottom: 1px solid var(--line); }
-.desk-bulk .primary-button { min-height: 35px; }
+.desk-bulk .primary-button, .desk-bulk .secondary-button { min-height: 35px; }
+.desk-verify > header { display: flex; align-items: center; }
+.desk-verify .desk-bulk { border-bottom: 0; }
 .desk-bulk p, .desk-key-help { margin: 6px 0 0; color: var(--muted); font-size: .77rem; line-height: 1.4; }
 .desk-bulk .desk-link { margin-top: 4px; }
 .desk-index .desk-key-help { margin: 0; padding: 2px 11px 9px; }

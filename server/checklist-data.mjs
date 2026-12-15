@@ -29,6 +29,7 @@ const settings = shape({
 const result = shape({
   status: oneOf('','found','miss','skip','partial-check','partial-out','out','verify-found','recheck','retired'),
   count: nullableNumber, note: text, reason: optional(text), autoUnchecked: optional(bool), bulkFoundId: optional(validId),
+  bulkConfirmedOutId: optional(validId),
 })
 const resultsByRow = value => record(value) && Object.values(value).every(result)
 const repeatContext = shape({runNumber: natural, generatedAt: text, handledFileNames: strings})
@@ -37,6 +38,7 @@ export const validRun = shape({
   id: validId, kind: oneOf('regular', 'additional'), printedAt: text, rows: arrayOf(row), parts: natural,
   handoffNotes: strings, results: resultsByRow,
   lastBulkFound: optional(value => record(value) && Object.entries(value).every(([part, id]) => /^[1-9]\d*$/.test(part) && validId(id))),
+  lastBulkConfirmedOut: optional(validId),
   note: text, closed: bool, consumed: bool, settings, inventoryFileName: text, salesFileNames: strings,
   handoffUndo: optional(arrayOf(shape({id: validId, closed: bool, priorResults: resultsByRow}))),
   repeatContext: value => value === null || repeatContext(value), repeatErrors: arrayOf(repeatError),

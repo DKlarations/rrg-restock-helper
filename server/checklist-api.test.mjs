@@ -193,6 +193,27 @@ describe('shared checklist API', () => {
     }
   })
 
+  it('persists a bulk Confirmed out edit without notifying Teams until Finish, reporting only outstanding units', async () => {
+    env.RESTOCKULATOR_TEAMS_WEBHOOK_URL = 'https://workflow.example.invalid'
+    const rows = [ {...packet.rows[0],id:'zero',item:'Zero',key:'zero',section:'verify',qtyToPull:0},
+      {...packet.rows[0],id:'remainder',item:'Remainder',key:'remainder',section:'verify',qtyToPull:3} ]
+    const before = {...packet,rows}
+    const marked = {...before,lastBulkConfirmedOut:'verify-batch',results:Object.fromEntries(rows.map(row =>
+      [row.id,{status:'out',count:0,note:'',bulkConfirmedOutId:'verify-batch'}]))}
+    expect((await issue(before)).status).toBe(200)
+    expect((await save({revision:1,ids:[packet.id],changes:[marked]})).status).toBe(200)
+    expect(await read('?run=morning&version=2')).toEqual(marked)
+    expect(webhook).not.toHaveBeenCalled()
+    for (const invalid of [{...marked,lastBulkConfirmedOut:[]}, {...marked,results:{zero:{...marked.results.zero,bulkConfirmedOutId:0}}}]) {
+      expect((await save({revision:2,ids:[packet.id],changes:[invalid]})).status).toBe(400)
+    }
+    expect((await finish(2,{...marked,closed:true})).status).toBe(200)
+    expect(webhook).toHaveBeenCalledTimes(1)
+    const body = JSON.parse(webhook.mock.calls[0][1].body).attachments[0].content.body
+    expect(body[1].text).toBe('Confirmed shortages')
+    expect(body.flatMap(block => block.inlines ?? []).filter(line => typeof line === 'string')).toEqual(['Remainder - 3 missing · Confirmed out'])
+  })
+
   it('keeps legacy private rows separate and prevents an old tab from publishing a queued private edit', async () => {
     const token = 'ab'.repeat(32)
     const privateDesk = createHash('sha256').update(token).digest('hex')

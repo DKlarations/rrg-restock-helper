@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { buildChecklistRun, canBulkFind, canUndoBulkFound, formatChecklistTimestamp, markChecklistPullsFound, startChecklistRun, undoChecklistPullsFound, undoNewestChecklistRun } from './checklist'
+import {
+  buildChecklistRun, canBulkFind, canUndoBulkConfirmedOut, canUndoBulkFound, formatChecklistTimestamp,
+  markChecklistPullsFound, markChecklistVerifyOut, startChecklistRun, undoChecklistPullsFound,
+  undoChecklistVerifyOut, undoNewestChecklistRun,
+} from './checklist'
 import type { ChecklistResult, ChecklistRun } from './checklistTypes'
 import { applyReportSettings, buildBaseReport, DEFAULT_SETTINGS, splitReportIntoParts, type ReportSettings } from './restock'
 
@@ -57,6 +61,49 @@ describe('stored Soft restock checklists', () => {
     const next = buildChecklistRun(makeReport([], []), DEFAULT_SETTINGS, null, [undone], 'next', tomorrow)
     expect(next.rows.find(item => item.item === 'Follow')).toMatchObject({section:'follow',unchecked:true,note:'Checked the front display.'})
     expect(next.rows.some(item => item.item === 'Other part')).toBe(false)
+  })
+
+  it('bulk confirms only captured unchecked Verify Stock rows across parts and undoes only untouched marks', () => {
+    const verify = ['Legacy', 'Upstairs', 'Rechecked', 'Count draft', 'Zero draft', 'Found stock', 'Already out', 'Newly available']
+    const names = [...verify, 'Regular', 'Follow']
+    const report = makeReport(names.map(name => name + ',1'), names.map(name => 'Games >> ' + name + ',' + (verify.includes(name) ? 0 : 8)))
+    const run = buildChecklistRun(report, DEFAULT_SETTINGS, null, [], 'verify-run', morning)
+    const row = (name: string) => run.rows.find(item => item.item === name)!
+    Reflect.deleteProperty(row('Legacy'), 'part')
+    row('Upstairs').part = run.parts = 2
+    row('Follow').section = 'follow'
+    setResult(run, 'Upstairs', '', null, 'Looked in storage.')
+    setResult(run, 'Rechecked', 'recheck')
+    setResult(run, 'Count draft', '', 2)
+    setResult(run, 'Zero draft', '', 0)
+    setResult(run, 'Found stock', 'verify-found', 4)
+    setResult(run, 'Already out', 'out', 0)
+    const ids = new Set(run.rows.filter(item => item.item !== 'Newly available').map(item => item.id))
+    const withFound = markChecklistPullsFound(run, 1, ids, 'pull-batch')
+    const marked = markChecklistVerifyOut(withFound, ids, 'verify-batch')
+    expect(marked.results).toEqual({
+      ...withFound.results,
+      [row('Legacy').id]: {status:'out',count:0,note:'',bulkConfirmedOutId:'verify-batch'},
+      [row('Upstairs').id]: {status:'out',count:0,note:'Looked in storage.',bulkConfirmedOutId:'verify-batch'},
+    })
+    expect(marked.closed).toBe(false)
+    expect(canUndoBulkFound(marked, 1)).toBe(true)
+    expect(canUndoBulkConfirmedOut(marked)).toBe(true)
+    expect(markChecklistVerifyOut(marked, ids, 'verify-batch')).toBe(marked)
+    expect(markChecklistVerifyOut(marked, ids, 'no-eligible-rows')).toBe(marked)
+    const secondBatch = markChecklistVerifyOut(marked, new Set([row('Newly available').id]), 'newer')
+    expect(undoChecklistVerifyOut(secondBatch, 'verify-batch')).toBe(secondBatch)
+    // A staff member confirms the same outcome by hand and takes ownership of this row.
+    setResult(marked, 'Legacy', 'out', 0)
+    const restored = undoChecklistVerifyOut(marked, 'verify-batch')
+    expect(restored.results).toEqual({...withFound.results, [row('Legacy').id]: {status:'out',count:0,note:''}})
+    expect(canUndoBulkFound(restored, 1)).toBe(true)
+    expect(canUndoBulkConfirmedOut(restored)).toBe(false)
+    for (const locked of [{...marked, closed:true}, {...marked, consumed:true}]) {
+      expect(canUndoBulkConfirmedOut(locked)).toBe(false)
+      expect(markChecklistVerifyOut(locked, new Set([row('Newly available').id]), 'locked')).toBe(locked)
+      expect(undoChecklistVerifyOut(locked, 'verify-batch')).toBe(locked)
+    }
   })
 
   it('combines missed regular and Additional pulls with fresh demand once and retains one handoff per source', () => {

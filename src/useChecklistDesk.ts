@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DeskConflict, loadDesk, saveDesk } from './lib/checklistStorage'
-import { canBulkFind, markChecklistPullsFound, undoChecklistPullsFound, undoNewestChecklistRun } from './lib/checklist'
+import {
+  canBulkConfirmOut, canBulkFind, markChecklistPullsFound, markChecklistVerifyOut,
+  undoChecklistPullsFound, undoChecklistVerifyOut, undoNewestChecklistRun,
+} from './lib/checklist'
 import type { ChecklistResult, ChecklistRun } from './lib/checklistTypes'
 
 type Snapshot = Awaited<ReturnType<typeof loadDesk>>
@@ -12,6 +15,10 @@ type TransactionOptions = {
 }
 const empty: ChecklistResult = { status: '', count: null, note: '' }
 const outcome = (r: ChecklistResult) => JSON.stringify([r.status, r.count, r.autoUnchecked ?? false])
+
+function newBatchId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+}
 
 // A disconnected client may lose the reply after the server has committed a
 // whole batch of keystrokes. Compare only what that batch changed, so unrelated
@@ -29,7 +36,7 @@ function containsBatch(before: ChecklistRun[], desired: ChecklistRun[], latest: 
       const last = current.results[rowId] ?? empty
       if (value === first) return true
       if (outcome(value) !== outcome(first) && outcome(value) !== outcome(last)) return false
-      return (['note', 'reason', 'bulkFoundId'] as const).every(key =>
+      return (['note', 'reason', 'bulkFoundId', 'bulkConfirmedOutId'] as const).every(key =>
         value[key] === first[key] || value[key] === last[key])
     })
   })
@@ -161,9 +168,9 @@ export default function useChecklistDesk() {
     if (!run || run.closed || run.consumed) return
     const before = run.results[rowId] ?? empty
     const rowName = run.rows.find(row => row.id === rowId)?.item ?? 'this item'
-    // A worker can explicitly confirm the same full count after an automatic mark.
-    // Edits to just the note or reason keep that automatic mark undoable.
-    const confirmedAgain = before.bulkFoundId && before.note === value.note && before.reason === value.reason
+    // Explicitly choosing the same outcome protects it from a later bulk undo.
+    // A change to just the note or reason keeps the bulk result undoable.
+    const confirmedAgain = (before.bulkFoundId || before.bulkConfirmedOutId) && before.note === value.note && before.reason === value.reason
     edit(runId, item => {
       if (item.closed || item.consumed) return conflict('this closed checklist')
       const current = item.results[rowId] ?? empty
@@ -172,6 +179,7 @@ export default function useChecklistDesk() {
         if (outcome(current) !== outcome(before) && outcome(current) !== outcome(value)) return conflict(rowName)
         Object.assign(result, { status: value.status, count: value.count, autoUnchecked: value.autoUnchecked })
         delete result.bulkFoundId
+        delete result.bulkConfirmedOutId
       }
       for (const key of ['note', 'reason'] as const) {
         if (before[key] === value[key]) continue
@@ -284,7 +292,7 @@ export default function useChecklistDesk() {
     // on each shared revision so concurrent answers and count drafts win.
     const ids = new Set(run.rows.filter(row => (row.part ?? 1) === part && canBulkFind(row, run.results[row.id])).map(row => row.id))
     if (!ids.size) return false
-    const batch = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+    const batch = newBatchId()
     return changeRun(runId, latest => markChecklistPullsFound(latest, part, ids, batch),
       latest => latest.lastBulkFound?.[part] === batch || Object.values(latest.results).some(result => result.bulkFoundId === batch))
   }
@@ -294,6 +302,22 @@ export default function useChecklistDesk() {
     if (!run || run.closed || run.consumed || !batch || conflicted) return false
     return changeRun(runId, latest => undoChecklistPullsFound(latest, part, batch),
       latest => latest.lastBulkFound?.[part] !== batch && !Object.values(latest.results).some(result => result.bulkFoundId === batch))
+  }
+  async function markRemainingVerifyOut(runId: string) {
+    const run = projected.current.find(item => item.id === runId)
+    if (!run || run.closed || run.consumed || conflicted) return false
+    const ids = new Set(run.rows.filter(row => canBulkConfirmOut(row, run.results[row.id])).map(row => row.id))
+    if (!ids.size) return false
+    const batch = newBatchId()
+    return changeRun(runId, latest => markChecklistVerifyOut(latest, ids, batch),
+      latest => latest.lastBulkConfirmedOut === batch || Object.values(latest.results).some(result => result.bulkConfirmedOutId === batch))
+  }
+  async function undoBulkVerifyOut(runId: string) {
+    const run = projected.current.find(item => item.id === runId)
+    const batch = run?.lastBulkConfirmedOut
+    if (!run || run.closed || run.consumed || !batch || conflicted) return false
+    return changeRun(runId, latest => undoChecklistVerifyOut(latest, batch),
+      latest => latest.lastBulkConfirmedOut !== batch && !Object.values(latest.results).some(result => result.bulkConfirmedOutId === batch))
   }
   async function retry() {
     if (conflicted) {
@@ -310,5 +334,8 @@ export default function useChecklistDesk() {
       await flush().catch(() => {})
     } else await reload()
   }
-  return { runs, ready, saving, working, error, teamsNotice, conflicted, retry, updateResult, updateNote, transact, finishChecklist, undoNewest, clearReports, markRemainingFound, undoBulkFound }
+  return {
+    runs, ready, saving, working, error, teamsNotice, conflicted, retry, updateResult, updateNote, transact,
+    finishChecklist, undoNewest, clearReports, markRemainingFound, undoBulkFound, markRemainingVerifyOut, undoBulkVerifyOut,
+  }
 }

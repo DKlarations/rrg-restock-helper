@@ -3,7 +3,7 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, MessageSquare, Printer, 
 import { PanelReveal, TextStateSwap } from '@rrg/ui-motion'
 import MotionDetails from './MotionDetails'
 import { formatQuantity } from './lib/restock'
-import { canBulkFind, canUndoBulkFound, formatChecklistTimestamp } from './lib/checklist'
+import { canBulkConfirmOut, canBulkFind, canUndoBulkConfirmedOut, canUndoBulkFound, formatChecklistTimestamp } from './lib/checklist'
 import { checklistPartLines } from './lib/checklistLines'
 import type { ChecklistResult, ChecklistRow, ChecklistRun } from './lib/checklistTypes'
 import './ChecklistDesk.css'
@@ -15,6 +15,8 @@ type Props = {
   onUpdateResult: (runId: string, rowId: string, result: ChecklistResult) => void
   onMarkRemainingFound: (runId: string, part: number) => void
   onUndoBulkFound: (runId: string, part: number) => void
+  onMarkRemainingVerifyOut: (runId: string) => void
+  onUndoBulkVerifyOut: (runId: string) => void
   onNote: (runId: string, note: string) => void
   onFinish: (runId: string) => void
   onReprint: (runId: string) => void
@@ -143,8 +145,8 @@ function ItemEntry({ row, entry, readOnly, busy, update }: {
 
 const pageSize = 25
 
-function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulkFound, busy }: Pick<Props,
-  'onUpdateResult' | 'onMarkRemainingFound' | 'onUndoBulkFound' | 'busy'> & {run: ChecklistRun, part: number}) {
+function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulkFound, onMarkRemainingVerifyOut, onUndoBulkVerifyOut, busy }: Pick<Props,
+  'onUpdateResult' | 'onMarkRemainingFound' | 'onUndoBulkFound' | 'onMarkRemainingVerifyOut' | 'onUndoBulkVerifyOut' | 'busy'> & {run: ChecklistRun, part: number}) {
   const [query, setQuery] = useState('')
   const [showAll, setShowAll] = useState(false)
   const [page, setPage] = useState(0)
@@ -163,6 +165,8 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
   const result = (row: ChecklistRow) => run.results[row.id] ?? blank
   const title = (row: ChecklistRow) => row.section === 'regular' && run.kind === 'additional' ? 'Additional Restock' : sectionTitles[row.section]
   const openPulls = ordered.filter(row => canBulkFind(row, result(row)))
+  const verifyRows = run.rows.filter(row => row.section === 'verify')
+  const uncheckedVerifyCount = verifyRows.filter(row => canBulkConfirmOut(row, run.results[row.id])).length
   const verify = ordered.find(row => row.section === 'verify' && !result(row).status)
   const missed = ordered.filter(row => result(row).status === 'miss')
   const text = query.trim().toLowerCase()
@@ -319,7 +323,7 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
       <section className="desk-missed" ref={missedPanel} tabIndex={-1} aria-label="Marked not found"><header><h3>Marked not found</h3><span>{missed.length}</span></header>
         {!readOnly && <div className="desk-bulk"><button className="primary-button" type="button" disabled={busy || !openPulls.length}
           onClick={() => onMarkRemainingFound(run.id,part)}>Mark remaining found ({openPulls.length})</button>
-          <p>Applies to all unchecked pulls in this part, across every page. Enter Verify Stock and partial counts individually.</p>
+          <p>Applies to all unchecked pulls in this part, across every page. Enter partial counts individually.</p>
           {canUndoBulkFound(run,part) && <button className="desk-link" type="button" disabled={busy} onClick={() => onUndoBulkFound(run.id,part)}>Undo bulk found</button>}</div>}
         {missed.length ? <div className="desk-missed-list">{missed.slice(currentMissedPage * pageSize,(currentMissedPage + 1) * pageSize).map(row =>
           <div className="desk-missed-row" key={row.id}><span className="desk-line-number">{lineNumbers.get(row.id)}</span><div>
@@ -332,6 +336,16 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
           <div><button type="button" aria-label="Previous missed page" disabled={!currentMissedPage} onClick={() => setMissedPage(currentMissedPage - 1)}><ChevronLeft size={15} /></button>
             <button type="button" aria-label="Next missed page" disabled={(currentMissedPage + 1) * pageSize >= missed.length} onClick={() => setMissedPage(currentMissedPage + 1)}><ChevronRight size={15}/></button></div></div>}
       </section>
+      {!readOnly && verifyRows.length > 0 && <section className="desk-verify" aria-label="Verify Stock">
+        <header><h3>Verify Stock</h3></header>
+        <div className="desk-bulk">
+          <button className="secondary-button" type="button" disabled={busy || uncheckedVerifyCount === 0}
+            onClick={() => onMarkRemainingVerifyOut(run.id)}>Mark remaining Confirmed out ({uncheckedVerifyCount})</button>
+          <p>Records zero copies for unchecked Verify Stock lines{run.parts > 1 && ' across all printed parts'}.</p>
+          {canUndoBulkConfirmedOut(run) && <button className="desk-link" type="button" disabled={busy}
+            onClick={() => onUndoBulkVerifyOut(run.id)}>Undo bulk Confirmed out</button>}
+        </div>
+      </section>}
       {active && <section className="desk-inspector" ref={inspector} tabIndex={-1} aria-label="Selected item entry">
         <header><h3>Item entry</h3><span>Line {lineNumbers.get(active.id)}</span>
           <button type="button" className="desk-arrow" aria-label="Previous item" aria-keyshortcuts="ArrowUp" disabled={ordinal === 0} onClick={() => select(ordered[ordinal - 1], 'detail')}><ChevronLeft size={15} /></button>
@@ -352,7 +366,7 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
 }
 
 function RunDesk({ run, onNote, onFinish, ...actions }: Pick<Props, 'onUpdateResult' | 'onNote' | 'onFinish' |
-  'onMarkRemainingFound' | 'onUndoBulkFound' | 'busy'> & { run: ChecklistRun }) {
+  'onMarkRemainingFound' | 'onUndoBulkFound' | 'onMarkRemainingVerifyOut' | 'onUndoBulkVerifyOut' | 'busy'> & { run: ChecklistRun }) {
   const [part, setPart] = useState(run.rows.find(row => !run.results[row.id]?.status)?.part ?? 1)
   const entered = run.rows.filter(row => run.results[row.id]?.status).length
   const readOnly = run.closed || run.consumed

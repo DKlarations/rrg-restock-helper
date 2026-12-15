@@ -23,6 +23,8 @@ const undoNewest = vi.fn<(target: ChecklistRun) => Promise<boolean>>()
 const clearReports = vi.fn<(confirmed: ChecklistRun[]) => Promise<boolean>>()
 const bulk = vi.fn()
 const undo = vi.fn()
+const bulkVerifyOut = vi.fn()
+const undoVerifyOut = vi.fn()
 function Desk({ seed, sharedRuns }: {seed: ChecklistRun[]; sharedRuns?: ChecklistRun[]}) {
   const [runs, setRuns] = useState(seed)
   const [selected, select] = useState(seed[0]?.id ?? '')
@@ -41,6 +43,7 @@ function Desk({ seed, sharedRuns }: {seed: ChecklistRun[]; sharedRuns?: Checklis
       return deleted
     }}
     onMarkRemainingFound={bulk} onUndoBulkFound={undo}
+    onMarkRemainingVerifyOut={bulkVerifyOut} onUndoBulkVerifyOut={undoVerifyOut}
     onUpdateResult={(id, item, result) => {
       update(id, item, result)
       change(id, old => ({ ...old, results: { ...old.results, [item]: result } }))
@@ -188,6 +191,29 @@ describe('Search and mark paper checklist', () => {
     expect(update).toHaveBeenLastCalledWith('long','Game 307',expect.objectContaining({note:'Check tomorrow',status:''}))
     click(/Mark remaining found.*305/i)
     expect(bulk).toHaveBeenCalledWith('long',1)
+  })
+
+  it('offers Confirmed out for unchecked Verify Stock across all parts, independently of search and finish', () => {
+    const saved = run('split', [
+      row('Pull'), row('Mat',{section:'verify'}), row('Dice',{section:'verify',part:2}),
+      row('Sleeves',{section:'verify',part:2}),
+    ], { results:{Sleeves:{status:'recheck',count:null,note:''}, Pull:{status:'found',count:3,note:''}} })
+    const { rerender } = render(<Desk seed={[saved]} />)
+    search('unrelated')
+    click('Mark remaining Confirmed out (2)')
+    expect(bulkVerifyOut).toHaveBeenCalledWith('split')
+    expect(bulk).not.toHaveBeenCalled()
+    const complete: ChecklistRun = {...saved, lastBulkConfirmedOut:'batch', results:{...saved.results,
+      Mat:{status:'out',count:0,note:'',bulkConfirmedOutId:'batch'},
+      Dice:{status:'out',count:0,note:'',bulkConfirmedOutId:'batch'},
+    }}
+    rerender(<Desk seed={[saved]} sharedRuns={[complete]} />)
+    expect(screen.getByRole<HTMLButtonElement>('button',{name:'Mark remaining Confirmed out (0)'}).disabled).toBe(true)
+    expect(screen.getByRole<HTMLButtonElement>('button',{name:'Finish checklist'}).disabled).toBe(false)
+    click('Undo bulk Confirmed out')
+    expect(undoVerifyOut).toHaveBeenCalledWith('split')
+    rerender(<Desk seed={[saved]} sharedRuns={[{...complete,closed:true}]} />)
+    expect(screen.queryByRole('button',{name:/bulk Confirmed out|Mark remaining Confirmed out/i})).toBeNull()
   })
 
   it('lets staff mark a unique search match with Enter and remove the miss without losing its note', () => {
