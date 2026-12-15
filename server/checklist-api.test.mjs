@@ -71,6 +71,7 @@ describe('shared checklist API', () => {
     expect((await finish(0,missing)).status).toBe(400)
     expect((await issue()).status).toBe(200)
     for (const invalid of [{...packet,closed:true}, {...missing,consumed:true}, {...missing,rows:[]},
+      {...missing,kind:'additional'}, {...missing,printedAt:'2026-12-05T15:00:00Z'},
       {...missing,results:{'regular-1':{status:'skip',count:null,autoUnchecked:true,note:''}}}]) {
       expect((await finish(1,invalid)).status).toBe(400)
     }
@@ -81,6 +82,28 @@ describe('shared checklist API', () => {
     expect(store.teamsReceipt(publicDesk,packet.id)).toBeNull()
   })
 
+  it('checks saved miss dates across a restart and sends the review in the one reserved Finish post', async () => {
+    env.RESTOCKULATOR_TEAMS_WEBHOOK_URL = 'https://workflow.example.invalid'
+    const first = {...missing,id:'first',consumed:true}
+    const second = {...first,id:'second',printedAt:'2026-12-04T15:00:00Z',
+      rows:[{...first.rows[0],id:'follow-1',section:'follow',age:1}],
+      results:{'follow-1':missing.results['regular-1']}}
+    const third = {...packet,printedAt:'2026-12-05T15:00:00Z',rows:[{...packet.rows[0],age:2,qtyToPull:3}]}
+    const ids = [first.id,second.id,third.id]
+    expect((await save({revision:0,ids,changes:[first,second,third]})).status).toBe(200)
+    expect(webhook).not.toHaveBeenCalled()
+    store.close()
+    store = await openLocalDesk(folder)
+    const request = {revision:1,ids,changes:[{...third,closed:true,results:missing.results}],finishRunId:third.id}
+    const writes = await Promise.all([save(request),save(request)])
+    expect(writes.map(response => response.status).sort()).toEqual([200,409])
+    expect(webhook).toHaveBeenCalledTimes(1)
+    const body = JSON.parse(webhook.mock.calls[0][1].body).attachments[0].content.body
+    expect(body[1]).toMatchObject({color:'Attention',text:expect.stringContaining('Action needed')})
+    expect(body.flatMap(block => block.inlines ?? [])).toContain('Azul - 3 missing · Listed stock 8')
+    expect(store.teamsReceipt(publicDesk,third.id).status).toBe('accepted')
+  })
+
   it('finishes without a post or warning when there are no confirmed missing items', async () => {
     await issue()
     const found = {...missing,results:{'regular-1':{status:'found',count:2,note:''}}}
@@ -89,6 +112,23 @@ describe('shared checklist API', () => {
     expect(await completed.json()).not.toHaveProperty('teamsNotice')
     expect(webhook).not.toHaveBeenCalled()
     expect(store.teamsReceipt(publicDesk,packet.id)).toBeNull()
+  })
+
+  it('labels first and second miss days separately from the units requested in the same post', async () => {
+    env.RESTOCKULATOR_TEAMS_WEBHOOK_URL = 'https://workflow.example.invalid'
+    const first = {...missing,id:'first',consumed:true}
+    const next = {...packet,printedAt:'2026-12-04T15:00:00Z',rows:[
+      {...packet.rows[0],age:1,section:'follow',qtyToPull:1},
+      {...packet.rows[0],id:'new',key:'wingspan',item:'Wingspan',qtyToPull:2},
+    ]}
+    const ids = [first.id,next.id]
+    expect((await save({revision:0,ids,changes:[first,next]})).status).toBe(200)
+    const results = {...missing.results,new:missing.results['regular-1']}
+    expect((await save({revision:1,ids,changes:[{...next,closed:true,results}],finishRunId:next.id})).status).toBe(200)
+    expect(webhook).toHaveBeenCalledTimes(1)
+    const body = JSON.parse(webhook.mock.calls[0][1].body).attachments[0].content.body
+    expect(body[1].text).toBe('Check again · Not found on 1–2 days')
+    expect(body.slice(3).map(block => block.inlines[0])).toEqual(['Azul - 1 missing · Day 2','Wingspan - 2 missing · Day 1'])
   })
 
   it.each([

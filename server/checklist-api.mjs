@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { validId, validUpdate } from './checklist-data.mjs'
+import { inventoryMissDays } from './restock-inventory-review.mjs'
 import { deliverRestockTeams, prepareRestockTeams, teamsNotice } from './restock-teams-delivery.mjs'
 
 // Legacy private desks use SHA-256 hex identifiers. Never reuse one as the public desk.
@@ -46,16 +47,22 @@ async function finishDelivery(store, body, prior, webhookUrl) {
   if (!prior.has(id) || !run?.closed || run.consumed) {
     throw new ChecklistError(400, 'Finish requires an existing open checklist.')
   }
-  const stored = await store.run(desk, id)
-  if (stored?.version !== prior.get(id)) throw new ChecklistError(409, conflict)
-  if (stored.run.closed || stored.run.consumed || !isDeepStrictEqual(stored.run.rows, run.rows)) {
+  async function readRun(runId) {
+    const stored = await store.run(desk, runId)
+    if (stored?.version !== prior.get(runId)) throw new ChecklistError(409, conflict)
+    return stored.run
+  }
+  const original = await readRun(id)
+  if (original.closed || original.consumed || original.printedAt !== run.printedAt ||
+    original.kind !== run.kind || !isDeepStrictEqual(original.rows, run.rows)) {
     throw new ChecklistError(400, 'Finish requires the open checklist with its original printed lines.')
   }
   if (!run.rows.length || !run.rows.every(row => Object.hasOwn(run.results, row.id)
     && run.results[row.id].status && !run.results[row.id].autoUnchecked)) {
     throw new ChecklistError(400, 'Every checklist line needs a recorded result before finishing.')
   }
-  return prepareRestockTeams(run, new Date(), webhookUrl)
+  const missDays = await inventoryMissDays(run, [...prior.keys()], readRun)
+  return prepareRestockTeams(run, new Date(), webhookUrl, missDays)
 }
 
 export function checklistHandler(getStore, {env = process.env, request = fetch} = {}) {

@@ -13,10 +13,10 @@ export function teamsNotice(receipt) {
   return receipt?.status === 'accepted' ? undefined : notices[receipt?.status] ?? notices.unconfirmed
 }
 
-export function prepareRestockTeams(run, finishedAt, webhookUrl) {
+export function prepareRestockTeams(run, finishedAt, webhookUrl, missDays) {
   const receipt = {finishedAt:finishedAt.toISOString(), status:'reserved'}
   let payload
-  try { payload = restockTeamsPayload(run, finishedAt) }
+  try { payload = restockTeamsPayload(run, finishedAt, missDays) }
   catch (error) {
     receipt.status = error?.code === 'RESTOCK_TEAMS_CARD_TOO_LARGE' ? 'too-large' : 'invalid-card'
     return {receipt}
