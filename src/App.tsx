@@ -532,23 +532,26 @@ function App() {
       </header>
 
       <main>
-        <SlidingTabs className="mode-switcher no-print" value={mode} role="tablist" aria-label="Restock mode"
-          onKeyDown={(event) => {
-            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-            event.preventDefault()
-            const next = event.key === 'Home' ? 'soft' : event.key === 'End' ? 'hard' : mode === 'soft' ? 'hard' : 'soft'
-            openMode(next)
-            document.getElementById(`${next}-tab`)?.focus()
-          }}>
-          {(['soft', 'hard'] as const).map((value) => (
-            <button type="button" role="tab" id={`${value}-tab`} key={value}
-              data-motion-tab={value} className={`mode-button${mode === value ? ' active' : ''}`}
-              aria-selected={mode === value} aria-controls={`${value}-panel`} tabIndex={mode === value ? 0 : -1}
-              onClick={() => openMode(value)}>
-              <strong>{value === 'soft' ? 'SOFT' : 'HARD'}</strong>
-            </button>
-          ))}
-        </SlidingTabs>
+        <div className="restock-navigation no-print">
+          <SlidingTabs className="mode-switcher no-print" value={mode} role="tablist" aria-label="Restock mode"
+            onKeyDown={(event) => {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+              event.preventDefault()
+              const next = event.key === 'Home' ? 'soft' : event.key === 'End' ? 'hard' : mode === 'soft' ? 'hard' : 'soft'
+              openMode(next)
+              document.getElementById(`${next}-tab`)?.focus()
+            }}>
+            {(['soft', 'hard'] as const).map((value) => (
+              <button type="button" role="tab" id={`${value}-tab`} key={value}
+                data-motion-tab={value} className={`mode-button${mode === value ? ' active' : ''}`}
+                aria-selected={mode === value} aria-controls={`${value}-panel`} tabIndex={mode === value ? 0 : -1}
+                onClick={() => openMode(value)}>
+                <strong>{value === 'soft' ? 'SOFT' : 'HARD'}</strong>
+              </button>
+            ))}
+          </SlidingTabs>
+          <a className="mode-button inventory-link" href="/inventory" target="_blank" rel="noopener" title="Open inventory in a new tab"><strong>INVENTORY</strong></a>
+        </div>
 
         <div id="soft-panel" className="mode-panel" role="tabpanel" aria-labelledby="soft-tab" hidden={mode !== 'soft'}>
         <section className="workspace-panel no-print">
@@ -856,7 +859,7 @@ function App() {
       </main>
 
       <footer className="site-footer no-print">
-        <span>Updated: 12.15.2026</span>
+        <span>Updated: 12.21.2026</span>
         <span>As always, let me know if you have any issues or ideas with this -Derek</span>
       </footer>
     </div>

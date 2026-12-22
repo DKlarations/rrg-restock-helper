@@ -9,10 +9,14 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:inventory-browser": "node scripts/check-inventory-browser.mjs",
     "typecheck": "tsc -b --pretty false"
   },
   "dependencies": {
     "@rrg/ui-motion": "file:vendor/rrg-ui-motion-0.3.1.tgz",
+    "exceljs": "^4.4.0",
+    "idb": "^8.0.4",
+    "jspdf": "^4.2.1",
     "lucide-react": "^1.31.0",
     "papaparse": "^5.5.4",
     "react": "^19.2.8",
@@ -28,6 +32,7 @@
     "@vitejs/plugin-react": "^6.0.4",
     "jsdom": "^30.0.1",
     "oxlint": "^1.75.0",
+    "playwright-core": "^1.66.0",
     "typescript": "~6.0.2",
     "vite": "^8.2.0",
     "vitest": "^4.1.10"

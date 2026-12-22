@@ -11,7 +11,7 @@ The Restockulator turns Red Raccoon Games sales and inventory CSV exports into a
 3. Process the reports and review the results.
 4. Adjust the print settings and print the restock list.
 
-All CSV processing happens locally in the browser. The files are not uploaded to an application server.
+Soft and Hard process their CSVs locally in the browser. The separate [Inventory workspace](docs/INVENTORY.md) at `/inventory` shares a reviewed product catalog and physical counts across devices. It has isolated Practice and Official sessions. Use Practice to verify your hardware and workflow before starting an official count.
 
 ## Shared Soft checklist desk
 

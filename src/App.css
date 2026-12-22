@@ -95,15 +95,24 @@ main {
 
 .mode-panel[hidden] { display: none !important; }
 
-.mode-switcher {
+.restock-navigation {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   gap: 8px;
   margin-bottom: 22px;
   padding: 7px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--navy-850);
+}
+
+.mode-switcher { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.inventory-link { text-decoration:none; }
+.inventory-link:hover { color:white; background:var(--navy-750); }
+@media(max-width: 520px) {
+  .restock-navigation { gap:2px; grid-template-columns:1.6fr 1fr; }
+  .restock-navigation .mode-button { padding-inline:2px; }
+  .restock-navigation .mode-button strong { font-size:.78rem; }
 }
 
 .mode-button {
