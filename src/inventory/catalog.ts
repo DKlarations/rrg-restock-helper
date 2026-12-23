@@ -4,6 +4,7 @@ import type { Product } from './types'
 export type InventoryCandidate = Pick<Product, 'name' | 'category' | 'hh' | 'expected' | 'price' | 'cost'> & {
   row: number
   candidateIds: string[]
+  suggestedId?: string
 }
 
 export type CatalogDraft = {
@@ -12,6 +13,10 @@ export type CatalogDraft = {
   reorder: Product[]
   excluded: number
   excludedInventory: number
+  matchSummary?: {
+    moved: number
+    duplicates: { name: string; category: string; ids: string[] }[]
+  }
 }
 
 export type Resolution = { row: number; id: string | null; source?: 'inventory' | 'reorder' }
@@ -79,7 +84,9 @@ function identity(path: string[], name: string, origin: string) {
   const folded = categories.map((segment) => segment.toLowerCase().replace(/\s+/g, ' '))
   if (
     folded.some((c) => ['event', 'events', 'club memberships'].includes(c)) ||
-    ['level up discount', 'teacher/librarian discount', 'employee'].includes(name.toLowerCase().replace(/\s+/g, ' '))
+    ['level up discount', 'teacher/librarian discount', 'employee'].includes(
+      name.toLowerCase().replace(/\s+/g, ' '),
+    )
   ) {
     return null
   }
@@ -87,8 +94,8 @@ function identity(path: string[], name: string, origin: string) {
   return { name, category: categories.join(' >> '), hh }
 }
 
-function pairKey(row: Pick<Product, 'category' | 'name'>) {
-  return JSON.stringify([row.category, row.name])
+function pairKey(row: Pick<Product, 'category' | 'name' | 'hh'>) {
+  return JSON.stringify([row.category, row.name, row.hh])
 }
 
 function groupBy<T>(rows: T[], key: (row: T) => string) {
@@ -155,33 +162,92 @@ export function parseCatalog(inventoryText: string, reorderText: string): Catalo
   })
   if (!catalog.length) throw new Error('ReorderList has no countable products.')
 
-  const byPath = groupBy(inventories, pairKey)
-  const byIdPath = groupBy(catalog, pairKey)
-  const products: Product[] = []
-  const inventory: InventoryCandidate[] = []
-  const unmatched = new Set(ids)
-  for (const item of inventories) {
-    const key = pairKey(item)
-    const matches = byIdPath.get(key) ?? []
-    if (matches.length === 1 && byPath.get(key)!.length === 1 && matches[0].expected === item.expected) {
-      products.push(pair(item, matches[0]))
-      unmatched.delete(matches[0].id)
-    } else {
-      inventory.push(item)
-    }
-  }
-
-  const reorder = catalog.filter((product) => unmatched.has(product.id))
-  const byName = groupBy(reorder, (product) => product.name)
-  for (const item of inventory) {
-    // Same-name products filed elsewhere are review suggestions only.
-    const suggestions = byIdPath.get(pairKey(item)) ?? byName.get(item.name) ?? []
-    item.candidateIds = suggestions.filter((p) => p.hh === item.hh && unmatched.has(p.id)).map((p) => p.id)
-  }
-  return { products, inventory, reorder, excluded, excludedInventory }
+  return upgradeCatalog({ products: [], inventory: inventories, reorder: catalog, excluded, excludedInventory })
 }
 
-export function resolveCatalog(draft: CatalogDraft, resolutions: Resolution[], orphans: OrphanDecision[]): Product[] {
+// Compare entire rows, including multiplicity. Equal totals or equal sets alone
+// do not establish that every ReorderList ID already has the right stock and value.
+function sameBalances(items: InventoryCandidate[], products: Product[]) {
+  if (items.length !== products.length) return false
+  const tuple = (p: Pick<Product, 'expected' | 'price' | 'cost'>) => JSON.stringify([p.expected, p.price, p.cost])
+  const a = items.map(tuple).sort()
+  const b = products.map(tuple).sort()
+  return a.every((value, i) => value === b[i])
+}
+
+/** Run the same matching rules on new imports and unresolved rows in older local drafts. */
+export function upgradeCatalog(
+  draft: CatalogDraft,
+  pairs: Resolution[] = [],
+  singles: OrphanDecision[] = [],
+): CatalogDraft {
+  if (draft.matchSummary) return draft
+  const matchSummary: NonNullable<CatalogDraft['matchSummary']> = { moved: 0, duplicates: [] }
+  const products = draft.products.slice()
+  const takenRows = new Set(pairs.map((p) => p.row))
+  const takenIds = new Set([...pairs.map((p) => p.id), ...singles.map((p) => p.id)])
+  const matchedRows = new Set<number>()
+  const matchedIds = new Set<string>()
+  const suggested = new Map<number, string>()
+  // Each legacy match accounts for an occurrence in both files. Check name
+  // uniqueness before any automatic matches or staff exclusions narrow the queue.
+  const existingNames = new Set(products.map((p) => p.name))
+  const inventoryNames = groupBy(draft.inventory, (item) => item.name)
+  const reorderNames = groupBy(draft.reorder, (p) => p.name)
+  const inventoryPaths = groupBy(draft.inventory, pairKey)
+  const reorderPaths = groupBy(draft.reorder, pairKey)
+
+  for (const [key, items] of inventoryPaths) {
+    if (items.some((item) => takenRows.has(item.row))) continue
+    const item = items[0]
+    const exact = reorderPaths.get(key)
+    if (items.length > 1) {
+      if (!exact || exact.some((p) => takenIds.has(p.id)) || !sameBalances(items, exact)) continue
+      // The whole group agrees. Keep the IDs and all their metadata without
+      // assigning an arbitrary InventoryReport row to any particular ID.
+      matchSummary.duplicates.push({ name: item.name, category: item.category, ids: exact.map((p) => p.id) })
+      for (const row of items) matchedRows.add(row.row)
+      for (const product of exact) {
+        matchedIds.add(product.id)
+        products.push(product)
+      }
+      continue
+    }
+    if (!exact && (existingNames.has(item.name) || inventoryNames.get(item.name)!.length !== 1)) continue
+    const matches = exact ?? reorderNames.get(item.name)
+    if (matches?.length !== 1) continue
+    const product = matches[0]
+    if (product.hh !== item.hh || takenIds.has(product.id)) continue
+    if (product.expected !== item.expected) {
+      suggested.set(item.row, product.id)
+      continue
+    }
+    if (!exact) matchSummary.moved++
+    products.push(pair(item, product))
+    matchedRows.add(item.row)
+    matchedIds.add(product.id)
+  }
+
+  const reorder = draft.reorder.filter((p) => !matchedIds.has(p.id))
+  const inventory = draft.inventory
+    .filter((item) => !matchedRows.has(item.row))
+    .map((item) => {
+      const options = reorderPaths.get(pairKey(item)) ?? reorderNames.get(item.name) ?? []
+      const candidateIds = options.filter((p) => p.hh === item.hh && !matchedIds.has(p.id)).map((p) => p.id)
+      const row: InventoryCandidate = { ...item, candidateIds }
+      const id = suggested.get(item.row)
+      if (id) row.suggestedId = id
+      else delete row.suggestedId
+      return row
+    })
+  return { ...draft, products, inventory, reorder, matchSummary }
+}
+
+export function resolveCatalog(
+  draft: CatalogDraft,
+  resolutions: Resolution[],
+  orphans: OrphanDecision[],
+): Product[] {
   const products = draft.products.slice()
   const pending = new Map(draft.inventory.map((item) => [item.row, item]))
   const available = new Map(draft.reorder.map((product) => [product.id, product]))

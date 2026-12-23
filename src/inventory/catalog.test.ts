@@ -1,6 +1,6 @@
 import Papa from 'papaparse'
 import { describe, expect, it } from 'vitest'
-import { codeIndex, lookup, parseCatalog, resolveCatalog } from './catalog'
+import { codeIndex, lookup, parseCatalog, resolveCatalog, upgradeCatalog, type CatalogDraft } from './catalog'
 
 type Cell = string | number
 const inventory = (...entries: Cell[][]) =>
@@ -40,7 +40,11 @@ describe('paired inventory exports', () => {
   it('matches only exact names and paths, independently of order, retaining zeroes, negative stock, reserves, SKU and UPCs', () => {
     const draft = parseCatalog(
       '\uFEFF' +
-        inventory(['Board Games>> A >>Name', -3, '$1,234.00', 1.059], ['Board Games >> A >> NAME', 0], ['Name', 9]),
+        inventory(
+          ['Board Games>> A >>Name', -3, '$1,234.00', 1.059],
+          ['Board Games >> A >> NAME', 0],
+          ['Name', 9],
+        ),
       reorder(
         [3, 'Name', '', 9],
         [2, 'NAME', 'Board Games >> A', 0],
@@ -91,7 +95,7 @@ describe('paired inventory exports', () => {
     expect(() => resolveCatalog(mixed, [{ row: 2, id: '10' }], [])).toThrow(/Hidey Hole/)
   })
 
-  it('never guesses across duplicates, moved products, stock disagreements or orphans', () => {
+  it('accepts a moved unique product and leaves unequal duplicates, stock disagreements and orphans for review', () => {
     const draft = parseCatalog(
       inventory(
         ['A >> Same', 4],
@@ -111,12 +115,14 @@ describe('paired inventory exports', () => {
         [7, 'Clean', '', 0],
       ),
     )
-    expect(draft.products.map((p) => p.id)).toEqual(['7'])
-    expect(draft.inventory.map((row) => row.candidateIds)).toEqual([['1', '2'], ['1', '2'], ['3'], [], ['4']])
+    expect(draft.products.map((p) => p.id)).toEqual(['3', '7'])
+    expect(draft.products[0]).toMatchObject({ category: 'C', expected: 0, cost: 6, price: 12 })
+    expect(draft.matchSummary).toEqual({ moved: 1, duplicates: [] })
+    expect(draft.inventory.map((row) => row.candidateIds)).toEqual([['1', '2'], ['1', '2'], [], ['4']])
+    expect(draft.inventory.map((row) => row.suggestedId)).toEqual([undefined, undefined, undefined, '4'])
     const resolutions = [
       { row: 2, id: '1' },
       { row: 3, id: '2' },
-      { row: 4, id: '3' },
       { row: 5, id: null },
       { row: 6, id: '4', source: 'reorder' as const },
     ]
@@ -126,14 +132,13 @@ describe('paired inventory exports', () => {
     ]
     const products = resolveCatalog(draft, resolutions, orphans)
     expect(products.map((p) => [p.id, p.expected])).toEqual([
+      ['3', 0],
       ['7', 0],
       ['1', 4],
       ['2', 0],
-      ['3', 0],
       ['4', 7],
       ['5', 2],
     ])
-    expect(products[3].category).toBe('C')
     expect(() => resolveCatalog(draft, [], [])).toThrow(/InventoryReport/)
     expect(() => resolveCatalog(draft, resolutions, [])).toThrow(/ReorderList/)
     expect(() => resolveCatalog(draft, resolutions, [...orphans, orphans[0]])).toThrow(/already reviewed/)
@@ -151,10 +156,147 @@ describe('paired inventory exports', () => {
     expect(() => resolveCatalog(draft, [{ row: 6, id: '4' }], [])).toThrow(/Balance or In Stock/)
     const useBalance = resolveCatalog(
       draft,
-      [...resolutions.slice(0, 4), { row: 6, id: '4', source: 'inventory' }],
+      [...resolutions.slice(0, 3), { row: 6, id: '4', source: 'inventory' }],
       orphans,
     )
     expect(useBalance.find((p) => p.id === '4')?.expected).toBe(8)
+  })
+
+  it('suggests only one-to-one quantity changes and never silently chooses either quantity', () => {
+    const draft = parseCatalog(
+      inventory(
+        ['A >> Exact', 3],
+        ['B >> Exact', 4],
+        ['Old >> Moved', 0],
+        ['Old >> Case', 2],
+        ['Hidey Hole >> H', 0],
+      ),
+      reorder(
+        [1, 'Exact', 'A', 0],
+        [2, 'Exact', 'B', 4],
+        [3, 'Moved', 'New', -3],
+        [4, 'case', 'Old', 2],
+        [5, 'H', 'C', 0],
+      ),
+    )
+    expect(draft.products.map((p) => p.id)).toEqual(['2'])
+    expect(draft.matchSummary?.moved).toBe(0)
+    expect(draft.inventory.map((item) => item.suggestedId)).toEqual(['1', '3', undefined, undefined])
+    expect(draft.inventory.map((item) => item.candidateIds)).toEqual([['1'], ['3'], [], []])
+    expect(() => resolveCatalog(draft, [{ row: 4, id: '3' }], [])).toThrow(/Balance or In Stock/)
+  })
+
+  it('checks name uniqueness across the entire import, including exact matches that already left the queue', () => {
+    const draft = parseCatalog(
+      inventory(['A >> Shared', 3], ['B >> Shared', 4], ['C >> Old', 2], ['D >> Old', 2], ['New', 1]),
+      reorder(
+        [1, 'Shared', 'A', 3],
+        [2, 'Shared', 'E', 4],
+        [3, 'Old', '', 2],
+        [4, 'New', 'A', 1],
+        [5, 'New', 'B', 1],
+      ),
+    )
+    expect(draft.products.map((p) => p.id)).toEqual(['1'])
+    expect(draft.inventory.map((item) => item.candidateIds)).toEqual([['2'], ['3'], ['3'], ['4', '5']])
+    expect(draft.inventory.every((item) => !item.suggestedId)).toBe(true)
+    const old = { ...draft, matchSummary: undefined }
+    expect(upgradeCatalog(old)).toEqual(draft)
+  })
+
+  it('retains each original ID and scan metadata when a duplicate group has the same full multiset in any order', () => {
+    const draft = parseCatalog(
+      inventory(['A >> X', 0, 14, 7], ['A >> X', 0, 14, 7], ['A >> X', -1, 14, 7]),
+      reorder(['09', 'X', 'A', -1, '099', 'S1', 3], [2, 'X', 'A', 0, '2', 'S2'], [3, 'X', 'A', 0, '3', 'S3']),
+    )
+    expect(draft.matchSummary).toEqual({
+      moved: 0,
+      duplicates: [{ name: 'X', category: 'A', ids: ['09', '2', '3'] }],
+    })
+    expect(draft.inventory).toEqual([])
+    expect(draft.reorder).toEqual([])
+    expect(resolveCatalog(draft, [], []).map((p) => [p.id, p.expected, p.sku, p.codes, p.reserved])).toEqual([
+      ['09', -1, 'S1', ['099'], 3],
+      ['2', 0, 'S2', ['2'], 0],
+      ['3', 0, 'S3', ['3'], 0],
+    ])
+  })
+
+  it('rejects equal totals with different multiplicities, mismatched costs, different categories and unequal sizes', () => {
+    const draft = parseCatalog(
+      inventory(
+        ...[0, 0, 1, 2, 2].map((qty) => ['Same', qty, 14, 7]),
+        ['Cost', 1, 14, 7],
+        ['Cost', 1, 14, 5],
+        ['A >> Path', 1, 14, 7],
+        ['A >> Path', 1, 14, 7],
+        ['Size', 1, 14, 7],
+        ['Size', 1, 14, 7],
+      ),
+      reorder(
+        ...[0, 1, 1, 1, 2].map((qty, n) => [n, 'Same', '', qty]),
+        [6, 'Cost', '', 1],
+        [7, 'Cost', '', 1],
+        [8, 'Path', 'B', 1],
+        [9, 'Path', 'B', 1],
+        [10, 'Size', '', 1],
+      ),
+    )
+    expect(draft.products).toEqual([])
+    expect(draft.matchSummary?.duplicates).toEqual([])
+    expect(draft.inventory.every((item) => !item.suggestedId)).toBe(true)
+    expect(draft.inventory).toHaveLength(11)
+    expect(draft.reorder).toHaveLength(10)
+  })
+
+  it('upgrades saved drafts without consuming reviewed rows, chosen IDs, unpaired decisions or partial groups', () => {
+    const names = ['Manual', 'Excluded', 'In use', 'Single', 'Free', 'Changed', 'Touched', 'Dup', 'Dup', 'Held']
+    const draft: CatalogDraft = {
+      products: [],
+      excluded: 0,
+      excludedInventory: 0,
+      inventory: names.map((name, i) => ({
+        row: i + 2,
+        name,
+        category: name === 'Dup' ? 'A' : 'Old',
+        expected: 2,
+        price: 10,
+        cost: 5,
+        hh: false,
+        candidateIds: ['stale'],
+      })),
+      reorder: names.map((name, i) => ({
+        id: String(i + 10),
+        name,
+        category: name === 'Dup' ? 'A' : 'New',
+        expected: ['Changed', 'Touched', 'Held'].includes(name) ? 0 : 2,
+        price: 10,
+        cost: 5,
+        hh: false,
+        codes: [],
+        sku: '',
+        reserved: 0,
+      })),
+    }
+    const before = structuredClone(draft)
+    const pairs = [
+      { row: 2, id: '12' },
+      { row: 3, id: null },
+      { row: 8, id: '16' },
+    ]
+    const singles = [
+      { id: '13', action: 'include' as const },
+      { id: '18', action: 'exclude' as const },
+      { id: '19', action: 'include' as const },
+    ]
+    const next = upgradeCatalog(draft, pairs, singles)
+    expect(draft).toEqual(before)
+    expect(next.products.map((p) => p.id)).toEqual(['14'])
+    expect(next.inventory.filter((item) => item.suggestedId).map((item) => item.suggestedId)).toEqual(['15'])
+    expect(next.inventory.flatMap((item) => item.candidateIds)).not.toContain('stale')
+    expect(next.reorder.map((p) => p.id)).toEqual(['10', '11', '12', '13', '15', '16', '17', '18', '19'])
+    expect(next.matchSummary).toEqual({ moved: 1, duplicates: [] })
+    expect(upgradeCatalog(next)).toBe(next)
   })
 
   it('rejects malformed CSV, duplicate or missing identifiers and invalid quantities', () => {

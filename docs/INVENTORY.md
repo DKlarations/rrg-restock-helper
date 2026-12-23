@@ -7,11 +7,20 @@ Switching affects only your signed-in tab. Refreshing keeps the selected mode. P
 ## Rehearsal
 
 1. Sign in as a manager and select **Settings → Practice**. Confirm the **Practice** badge appears before loading files. Pick the full InventoryReport and ReorderList CSVs from the same snapshot. Check that the full store is represented. In particular, a ReorderList containing only low-stock products will leave most rows unmatched.
-2. Resolve **Import issues** on this device. Pair each row with the correct numeric ProductID, choose which stock value to use if the two files differ, and review unmatched products. Use **Unresolved only** to return to outstanding choices. Check each manual exclusion. Save the catalog only when everything is accounted for.
+2. Select **Compare files** and complete **Import review** on this device. If the dates differ or unusually many products disagree, check the export filters and consider exporting both files again. **Replace files** discards the current draft and decisions after confirmation.
 3. Check locations. Upstairs and Downstairs share stock by ProductID. Hidey Hole is separate, including items identified only by a leading `[HH]`. Physical merchandise held for customers that still belongs to the store counts once. Reserved quantities are informational. Avoid subtracting them again.
 4. Start counting. On each computer or tablet, sign in, choose **Settings → Practice**, select a location and choose **Start scanning** while connected. In **Settings**, test the actual scanner, listen to each sound and adjust this device's volume. Test a manufacturer's UPC, a store label, a QR label, repeated identical units and a product without a barcode. Check the scanner sends Enter or Tab and preserves leading zeroes. The test field never adds stock.
 5. Count a known set on two devices. On one workstation, disconnect, count several more and reconnect. Confirm both devices agree after pending changes reach zero. Check **My activity**, verify the employee contributions under **Management**, and test a missing item, a negative balance and a manual correction.
 6. Complete the practice count and review all three reports. Practice CSVs use deliberately different headings and prefixed IDs to prevent an accidental stock update. Verify the actual importer separately with an authorized test record before using an official file for a full store update.
+
+## Import review
+
+The comparison keeps each ProductID and its barcodes separate. A unique category and product name with equal stock matches automatically. If the category changed, the exact product name must occur once in each file and the stock quantities must agree. Hidey Hole stays separate. Open the duplicate name list to see IDs retained when both files contain the same quantities, prices and costs within a group, including repeated values.
+
+- For matching products with different quantities, compare the unit totals and choose **Use InventoryReport balance** or **Use ReorderList stock**. The choice covers all pages, even during a search. Individual choices you already made stay in place.
+- For unclear matches, search by ProductID, name, SKU or barcode. Check the product before choosing a quantity. Exclude a row only if it is outside the physical inventory.
+- After the inventory rows are resolved, you can include unique products found only in ReorderList together at their **In Stock** quantities. Other unmatched IDs still require individual decisions.
+- **Undo bulk choice** reverses the last group choice before the next manual edit. Clear **Unresolved only** to adjust earlier decisions. The draft survives a reload on the same device. Once every row is accounted for, select **Review catalog**, check the totals and exclusions, then **Save catalog**.
 
 ## Scanner sounds
 

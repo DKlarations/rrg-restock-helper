@@ -19,7 +19,7 @@ const pin = String(randomInt(100000, 1000000))
 const managerLogin = 'DK' + pin + 'DK'
 const inventory = [
   'Product,Balance,Price,Cost Per Item',
-  'Games >> Strategy >> Red Expedition,4,22.00,10',
+  'Games >> Older >> Red Expedition,4,22.00,10',
   'Games >> Strategy >> Lantern Road,2,19.00,8',
   'Games >> Party >> Lost Crown,1,10.00,6',
   'Games >> Party >> Blue Box,0,20.00,12',
@@ -109,10 +109,12 @@ async function changeStage(page, buttonName, stage) {
   await step(page, stage)
 }
 
-async function setup(page) {
+async function setup(page, session) {
+  await checkSession(page, session)
   await step(page, 'Setup')
+  const practice = session === 'Practice'
   for (const [name, rows] of [
-    ['InventoryReport', inventory],
+    ['InventoryReport', practice ? inventory.filter((line) => !line.includes('Blue Box')) : inventory],
     ['ReorderList', reorder],
   ]) {
     await page.getByLabel(name, { exact: true }).setInputFiles({
@@ -122,10 +124,32 @@ async function setup(page) {
     })
   }
   await click(page, 'Compare files')
-  await visible(page.getByText('4 automatic matches'))
+  await visible(page.getByText(practice ? '3 automatic matches' : '4 automatic matches'))
+  assert.equal(await page.getByLabel('Match row 3').inputValue(), '00102')
+  assert.equal(await page.getByLabel('Stock source').inputValue(), '')
   assert(await button(page, 'Review catalog').isDisabled(), 'Unresolved balance must block import')
-  await page.getByLabel('Match row 3').selectOption('00102')
-  await page.getByLabel('Stock source').selectOption('inventory')
+  if (practice) {
+    const ready = page.getByRole('button', { name: 'Review catalog', exact: true, disabled: false })
+    await click(page, 'Use InventoryReport balance')
+    assert(await button(page, 'Review catalog').isDisabled(), 'Reorder-only product still needs approval')
+    await click(page, 'Include 1 ProductID')
+    await visible(ready)
+    await page.reload()
+    await checkSession(page, session)
+    await click(page, 'Undo bulk choice')
+    await visible(button(page, 'Include 1 ProductID'))
+    await click(page, 'Undo bulk choice')
+    assert(await button(page, 'Review catalog').isDisabled(), 'Undo must restore the unresolved balance')
+    assert.equal(await page.getByLabel('Stock source').inputValue(), '')
+    await click(page, 'Use InventoryReport balance')
+    await click(page, 'Include 1 ProductID')
+    await visible(ready)
+    await page.reload()
+    await checkSession(page, 'Practice')
+    await visible(ready)
+  } else {
+    await page.getByLabel('Stock source').selectOption('inventory')
+  }
   await click(page, 'Review catalog')
   await click(page, 'Save catalog')
   await visible(page.getByText('5 products saved'))
@@ -277,7 +301,7 @@ async function exercise(manager, floor, back) {
   await switchSession(manager, 'Practice')
   await manager.reload()
   await checkSession(manager, 'Practice')
-  await setup(manager)
+  await setup(manager, 'Practice')
   await joinCount(manager, 'Upstairs')
   await scan(manager, '010103')
   await latest(manager, 1)
@@ -286,7 +310,7 @@ async function exercise(manager, floor, back) {
   await click(manager, 'Finish device')
   await visible(button(manager, 'Start scanning'))
   await switchSession(manager, 'Official inventory')
-  await setup(manager)
+  await setup(manager, 'Official inventory')
   console.log('Official default, Settings switch, signed-in reload, device guard and both catalog imports passed.')
 
   await click(manager, 'Management')
