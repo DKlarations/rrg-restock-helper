@@ -6,7 +6,7 @@ Switching affects only your signed-in tab. Refreshing keeps the selected mode. P
 
 ## Rehearsal
 
-1. Sign in as a manager and select **Settings → Practice**. Confirm the **Practice** badge appears before loading files. Pick the full InventoryReport and ReorderList CSVs from the same snapshot. Check that the full store is represented. In particular, a ReorderList containing only low-stock products will leave most rows unmatched.
+1. Sign in as a manager and select **Settings → Practice**. Confirm the **Practice** badge appears before loading files. Pick the full InventoryReport and ReorderList CSVs from the same snapshot. In Grindless, open **Tasks → Reorder List**, check **Show All**, clear all filters and select **Download**.
 2. Select **Compare files** and complete **Import review** on this device. If the dates differ or unusually many products disagree, check the export filters and consider exporting both files again. **Replace files** discards the current draft and decisions after confirmation.
 3. In **Counting locations**, use the pencil to rename a location or the × to remove it before counting. While a location is named **Hidey Hole**, only Hidey Hole products can be counted there, including those identified by a leading `[HH]`. Rename or remove it to count those products anywhere. Each ProductID keeps its own combined total. Keep at least one ordinary location. Locations with count history keep their names.
 4. Start counting. On each computer or tablet, sign in, choose **Settings → Practice**, select a location and choose **Start scanning** while connected. In **Settings**, test the actual scanner, listen to each sound and adjust this device's volume. Test a manufacturer's UPC, a store label, a QR label, repeated identical units and a product without a barcode. Check the scanner sends Enter or Tab and preserves leading zeroes. The test field never adds stock.
@@ -14,6 +14,10 @@ Switching affects only your signed-in tab. Refreshing keeps the selected mode. P
 6. Complete the practice count and review all three reports. Practice CSVs use deliberately different headings and prefixed IDs to prevent an accidental stock update. Verify the actual importer separately with an authorized test record before using an official file for a full store update.
 
 ## Import review
+
+If **ReorderList looks filtered** appears, download the full list with **Show All** checked. Select **Replace ReorderList** to compare the replacement automatically with the InventoryReport already selected. If stock has changed, select fresh copies of both files. For a saved comparison reopened later, **Replace files** asks before discarding any decisions and **Resume review** keeps them.
+
+The warning is an estimate. After non-stock exclusions, the ProductID shortfall and the number of inventory rows without a matching ID must each reach at least 20 rows and 10% of the inventory. Different file dates or quantities alone cannot trigger it. **Review anyway** keeps the usual requirement to account for every row before saving.
 
 The comparison keeps each ProductID and its barcodes separate. A unique category and product name with equal stock matches automatically. If the category changed, the exact product name must occur once in each file and the stock quantities must agree. Hidey Hole stays separate. Open the duplicate name list to see IDs retained when both files contain the same quantities, prices and costs within a group, including repeated values.
 

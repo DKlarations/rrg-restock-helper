@@ -109,6 +109,49 @@ async function changeStage(page, buttonName, stage) {
   await step(page, stage)
 }
 
+const csvFile = (name, rows) => ({ name: name + '.csv', mimeType: 'text/csv', buffer: Buffer.from(rows.join('\r\n')) })
+
+async function checkFilteredReorder(page) {
+  const extra = Array.from({ length: 20 }, (_, i) => 'Demo ' + i)
+  const full = csvFile('InventoryReport', [...inventory, ...extra.map((name) => 'Games >> ' + name + ',1,10,5')])
+  const corrected = csvFile('ReorderList-full', [
+    ...reorder,
+    ...extra.map((name, i) => [200 + i, 'Games', name, 1, 10, 5, 0, '', ''].join(',')),
+  ])
+  const warning = page.getByRole('heading', { name: 'ReorderList looks filtered' })
+  const review = button(page, 'Review catalog')
+  for (const resume of [false, true]) {
+    const report = page.getByLabel('InventoryReport', { exact: true })
+    await report.setInputFiles(full)
+    await page.getByLabel('ReorderList', { exact: true }).setInputFiles(csvFile('ReorderList', reorder))
+    await click(page, 'Compare files')
+    await visible(warning)
+    await visible(page.getByRole('alert').getByText('Show All', { exact: true }))
+    assert.equal(await review.count(), 0)
+    assert.equal(await report.evaluate((input) => input.files[0].name), full.name)
+    if (resume) {
+      await click(page, 'Review anyway')
+      await visible(review)
+      await page.reload()
+      await checkSession(page, 'Practice')
+      await visible(warning)
+      assert.equal(await review.count(), 0)
+      await click(page, 'Resume review')
+      await visible(page.getByText('4 automatic matches'))
+    } else {
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), click(page, 'Replace ReorderList')])
+      await chooser.setFiles(corrected)
+      await visible(page.getByText('24 automatic matches'))
+      await visible(page.getByText(full.name + ' · ' + corrected.name))
+    }
+    assert(await review.isDisabled(), 'A remaining stock difference must still block catalog approval')
+    page.once('dialog', (dialog) => dialog.accept())
+    await click(page, 'Replace files')
+    await visible(button(page, 'Compare files'))
+  }
+  console.log('Filtered ReorderList warning, replacement, automatic comparison and saved review recovery passed.')
+}
+
 async function setup(page, session) {
   await checkSession(page, session)
   await step(page, 'Setup')
@@ -117,11 +160,7 @@ async function setup(page, session) {
     ['InventoryReport', practice ? inventory.filter((line) => !line.includes('Blue Box')) : inventory],
     ['ReorderList', reorder],
   ]) {
-    await page.getByLabel(name, { exact: true }).setInputFiles({
-      name: name + '.csv',
-      mimeType: 'text/csv',
-      buffer: Buffer.from(rows.join('\r\n')),
-    })
+    await page.getByLabel(name, { exact: true }).setInputFiles(csvFile(name, rows))
   }
   await click(page, 'Compare files')
   await visible(page.getByText(practice ? '3 automatic matches' : '4 automatic matches'))
@@ -323,6 +362,7 @@ async function exercise(manager, floor, back) {
   await switchSession(manager, 'Practice')
   await manager.reload()
   await checkSession(manager, 'Practice')
+  await checkFilteredReorder(manager)
   await setup(manager, 'Practice')
   await joinCount(manager, 'Upstairs')
   const location = manager.getByLabel('Counting location')

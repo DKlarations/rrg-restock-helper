@@ -57,7 +57,7 @@ function readCsv(
   const missing = required.filter((h) => !headers.includes(h))
   if (missing.length) throw new Error(file + ' needs the following columns. ' + missing.join(', '))
   if (new Set(headers).size !== headers.length) throw new Error(file + ' has duplicate column headings.')
-  if (parsed.data.length < 2) throw new Error(file + ' contains no products.')
+  if (parsed.data.length < 2 && file === 'InventoryReport') throw new Error(file + ' contains no products.')
   const columns = required.map((name) => ({ name, index: headers.indexOf(name) }))
   for (let index = 1; index < parsed.data.length; index++) {
     const values = parsed.data[index]
@@ -160,7 +160,10 @@ export function parseCatalog(inventoryText: string, reorderText: string): Catalo
       cost: amount(cells.Cost || '0', origin + ' Cost'),
     })
   })
-  if (!catalog.length) throw new Error('ReorderList has no countable products.')
+  if (!catalog.length) {
+    const reason = excluded ? 'ReorderList has no countable products.' : 'ReorderList contains no products.'
+    throw new Error(reason + ' In Grindless, open Tasks → Reorder List, check Show All, clear filters and download again.')
+  }
 
   return upgradeCatalog({ products: [], inventory: inventories, reorder: catalog, excluded, excludedInventory })
 }

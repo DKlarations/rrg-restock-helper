@@ -29,6 +29,22 @@ export function differentDates(names: string[]) {
   return !!inventory && !!reorder && inventory !== reorder
 }
 
+function largeDifference(rows: number, total: number) {
+  return rows >= 20 && rows >= total * 0.1
+}
+
+// Each automatic match accounts for one row in each export. Compare the original
+// countable populations, before any staff decisions, including in restored drafts.
+export function isLikelyFilteredReorder(data: CatalogDraft) {
+  const inventoryRows = data.products.length + data.inventory.length
+  const shortfall = data.inventory.length - data.reorder.length
+  if (!largeDifference(shortfall, inventoryRows)) return false
+  // Changed quantities and ambiguous names can have valid IDs. Don't count
+  // those as evidence that the export omitted products.
+  const withoutIds = data.inventory.reduce((n, row) => n + (row.candidateIds.length === 0 ? 1 : 0), 0)
+  return largeDifference(withoutIds, inventoryRows)
+}
+
 export function inspectCatalog(data: CatalogDraft) {
   const byId = new Map(data.reorder.map((p) => [p.id, p]))
   const usedNames = new Set([...data.products, ...data.inventory].map((item) => item.name))
@@ -40,8 +56,7 @@ export function inspectCatalog(data: CatalogDraft) {
   const onlyReorder = new Set(data.reorder.filter((p) => !usedNames.has(p.name)).map((p) => p.id))
   const size = data.products.length + Math.max(data.inventory.length, data.reorder.length)
   const differences = size - data.products.length + (data.matchSummary?.moved ?? 0)
-  // A warning only. A partial export can look like thousands of missing items.
-  return { byId, onlyReorder, manyDifferences: differences >= 20 && differences >= size * 0.1 }
+  return { byId, onlyReorder, manyDifferences: largeDifference(differences, size) }
 }
 
 export function reviewDraft(draft: Draft, catalog = inspectCatalog(draft.data)) {

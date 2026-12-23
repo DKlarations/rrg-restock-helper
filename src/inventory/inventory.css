@@ -381,6 +381,19 @@ body:has(.inventory) {
 .inventory .inv-file svg {
   color: var(--accent);
 }
+.inventory .inv-file.flagged {
+  border-color: #e4ad57;
+  border-style: solid;
+}
+.inventory .inv-file.flagged svg {
+  color: #ffca78;
+}
+.inventory .inv-filtered p {
+  margin-top: 6px;
+}
+.inventory .inv-filtered .inv-btn:not(.primary) {
+  color: #eaf3fb;
+}
 .inventory .inv-log,
 .inventory .inv-issue {
   border-top: 1px solid var(--line);
