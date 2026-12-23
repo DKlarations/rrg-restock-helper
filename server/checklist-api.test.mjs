@@ -82,26 +82,31 @@ describe('shared checklist API', () => {
     expect(store.teamsReceipt(publicDesk,packet.id)).toBeNull()
   })
 
-  it('checks saved miss dates across a restart and sends the review in the one reserved Finish post', async () => {
+  it.each([3,4])('uses %i distinct missed dates across a restart for one reserved Finish post', async count => {
     env.RESTOCKULATOR_TEAMS_WEBHOOK_URL = 'https://workflow.example.invalid'
     const first = {...missing,id:'first',consumed:true}
     const second = {...first,id:'second',printedAt:'2026-12-04T15:00:00Z',
       rows:[{...first.rows[0],id:'follow-1',section:'follow',age:1}],
       results:{'follow-1':missing.results['regular-1']}}
-    const third = {...packet,printedAt:'2026-12-05T15:00:00Z',rows:[{...packet.rows[0],age:2,qtyToPull:3}]}
-    const ids = [first.id,second.id,third.id]
-    expect((await save({revision:0,ids,changes:[first,second,third]})).status).toBe(200)
+    const prior = [first,second]
+    if (count === 4) prior.push({...second,id:'third',printedAt:'2026-12-05T15:00:00Z'})
+    const latest = {...packet,printedAt:'2026-12-06T15:00:00Z',rows:[{...packet.rows[0],age:count-1,qtyToPull:3}]}
+    const ids = [...prior,latest].map(run => run.id)
+    expect((await save({revision:0,ids,changes:[...prior,latest]})).status).toBe(200)
     expect(webhook).not.toHaveBeenCalled()
     store.close()
     store = await openLocalDesk(folder)
-    const request = {revision:1,ids,changes:[{...third,closed:true,results:missing.results}],finishRunId:third.id}
+    const request = {revision:1,ids,changes:[{...latest,closed:true,results:missing.results}],finishRunId:latest.id}
     const writes = await Promise.all([save(request),save(request)])
     expect(writes.map(response => response.status).sort()).toEqual([200,409])
     expect(webhook).toHaveBeenCalledTimes(1)
     const body = JSON.parse(webhook.mock.calls[0][1].body).attachments[0].content.body
-    expect(body[1]).toMatchObject({color:'Attention',text:expect.stringContaining('Action needed')})
-    expect(body.flatMap(block => block.inlines ?? [])).toContain('Azul - 3 missing · Listed stock 8')
-    expect(store.teamsReceipt(publicDesk,third.id).status).toBe('accepted')
+    expect(body[1]).toMatchObject(count === 4
+      ? {color:'Attention',text:'Action needed · Not found on 4 or more days'}
+      : {color:'Accent',text:'Check again · Not found on 1–3 days'})
+    expect(body.flatMap(block => block.inlines ?? [])).toContain(count === 4
+      ? 'Azul - 3 missing · Listed stock 8' : 'Azul - 3 missing · Day 3')
+    expect(store.teamsReceipt(publicDesk,latest.id).status).toBe('accepted')
   })
 
   it('finishes without a post or warning when there are no confirmed missing items', async () => {
@@ -127,7 +132,7 @@ describe('shared checklist API', () => {
     expect((await save({revision:1,ids,changes:[{...next,closed:true,results}],finishRunId:next.id})).status).toBe(200)
     expect(webhook).toHaveBeenCalledTimes(1)
     const body = JSON.parse(webhook.mock.calls[0][1].body).attachments[0].content.body
-    expect(body[1].text).toBe('Check again · Not found on 1–2 days')
+    expect(body[1].text).toBe('Check again · Not found on 1–3 days')
     expect(body.slice(3).map(block => block.inlines[0])).toEqual(['Azul - 1 missing · Day 2','Wingspan - 2 missing · Day 1'])
   })
 

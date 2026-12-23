@@ -242,6 +242,7 @@ function App() {
   const processingInFlight = useRef(false)
   const [previewDate] = useState(() => new Date().toISOString())
   const checklist = useRef<ChecklistControls>(null)
+  const [outstandingCount, setOutstandingCount] = useState<number | null>(null)
   const [issued, setIssued] = useState<BaseReport | null>(null)
   const [paperRows, setPaperRows] = useState(0)
   const [preparingRestock, setPreparingRestock] = useState(false)
@@ -559,7 +560,12 @@ function App() {
             <div>
               <p className="eyebrow">UPLOAD REPORTS</p>
               <h2>Choose the files to compare</h2>
-              <a className="checklist-shortcut" href="#paper-checklists" onClick={() => checklist.current?.focusEntry()}>Open Checklist Confirmation</a>
+              <div className="soft-shortcuts">
+                <a className="checklist-shortcut" href="#paper-checklists" onClick={() => checklist.current?.focusEntry()}>Open Checklist Confirmation</a>
+                <a className="checklist-shortcut" href="#outstanding-items" onClick={() => checklist.current?.openItems()}>
+                  Outstanding Items{outstandingCount !== null && ' (' + outstandingCount + ')'}
+                </a>
+              </div>
             </div>
             {(salesFiles.length > 0 || inventoryFiles.length > 0 || isReading || handledHistory.length > 0 || handledFiles.length > 0) && (
               <button type="button" className="icon-button text-button" onClick={reset}>
@@ -836,7 +842,7 @@ function App() {
         </div>
         <ChecklistWorkflow ref={checklist} report={report} source={baseReport} settings={settings} repeatContext={repeatContext}
           onPrepare={() => { setPreparingRestock(true); salesUploadRef.current?.focus(); salesUploadRef.current?.scrollIntoView?.({block:'center'}) }}
-          previewDate={previewDate} onPaperRows={setPaperRows}
+          previewDate={previewDate} onPaperRows={setPaperRows} onOutstandingCount={setOutstandingCount}
           onIssued={setIssued}/>
         </div>
 
@@ -859,7 +865,7 @@ function App() {
       </main>
 
       <footer className="site-footer no-print">
-        <span>Updated: 12.21.2026</span>
+        <span>Updated: 12.22.2026</span>
         <span>As always, let me know if you have any issues or ideas with this -Derek</span>
       </footer>
     </div>

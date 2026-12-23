@@ -32,6 +32,36 @@ function savedRun(split: boolean): ChecklistRun {
 }
 
 describe('printed checklist line numbers', () => {
+  it('shows optional checks once inside the assigned follow-up without altering totals, lines or reprints', () => {
+    const run = savedRun(true)
+    const {container, rerender} = render(<ChecklistPaper run={run} />)
+    const work = () => Array.from(container.querySelectorAll('.paper-line-number,.report-summary-strip,.split-part-heading'), node => node.textContent)
+    const before = work()
+    run.inventoryChecks = [
+      {id:'one',item:'Azul',category:'Games',quantity:2,reason:'shipment',stock:6,part:2},
+      {id:'two',item:'Root',category:'Games',quantity:3,reason:'shortage',stock:null,part:2},
+    ]
+    rerender(<ChecklistPaper run={run} />)
+    expect(work()).toEqual(before)
+    expect(container.querySelectorAll('.paper-inventory')).toHaveLength(1)
+    const section = container.querySelectorAll('.split-report-part')[1].querySelector('.paper-follow-section .paper-inventory')!
+    expect(section.textContent).toContain('Inventory Check Needed')
+    expect(section.textContent).toContain('No pull required')
+    expect(section.querySelectorAll('.pull-checkbox,.paper-line-number')).toHaveLength(0)
+    expect(section.querySelectorAll('th[scope="rowgroup"]')).toHaveLength(1)
+    expect([...section.querySelectorAll('tbody td')].map(cell => cell.textContent)).toEqual([
+      'Azul Restocked from a shipment. Check the original stock.', '2', '6',
+      'Root Confirmed shortage. Check the listed balance.', '3', 'Unknown',
+    ])
+    const snapshot = section.outerHTML
+    rerender(<ChecklistPaper run={JSON.parse(JSON.stringify(run))} />)
+    expect(container.querySelector('.paper-inventory')!.outerHTML).toBe(snapshot)
+    rerender(<ChecklistPaper run={{...run,rows:[],handoffNotes:[],settings:{...run.settings,showCategoryHeadings:false}}} />)
+    expect(container.querySelector('.empty-report')).toBeNull()
+    expect(container.querySelector('.paper-inventory th[scope="rowgroup"]')).toBeNull()
+    expect(container.querySelectorAll('.verify-section')).toHaveLength(2)
+  })
+
   it.each([false, true])('uses desk order across sections and notes when split is %s', split => {
     const run = savedRun(split)
     const original = JSON.stringify(run)

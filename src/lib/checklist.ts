@@ -1,5 +1,6 @@
 import type { RepeatReportContext } from '../RepeatRestockPanel'
-import type { ChecklistResult, ChecklistRow, ChecklistRun } from './checklistTypes'
+import type { ChecklistResult, ChecklistRow, ChecklistRun, InventoryCheck } from './checklistTypes'
+import type { OutstandingItem } from './outstanding.mjs'
 import {
   checklistStockResolver, formatQuantity, normalizeName, splitReportIntoParts,
   type DisplayReport, type ReportGroup, type ReportSettings, type RestockItem,
@@ -7,6 +8,7 @@ import {
 
 type Carry = {
   item: RestockItem
+  outstanding?: ChecklistRow['outstanding']
   units: number
   age: number
   unchecked: boolean
@@ -24,12 +26,26 @@ export function formatChecklistTimestamp(timestamp: string): string {
   return Number.isNaN(date.getTime()) ? 'Time unavailable' : storeTime.format(date)
 }
 
+export function inventoryCheckReason(reason: string): string {
+  if (reason === 'shipment') return 'Restocked from a shipment. Check the original stock.'
+  if (reason === 'shortage') return 'Confirmed shortage. Check the listed balance.'
+  return 'Check the listed balance.'
+}
+
+export function inventoryOnlyQuantity(item: OutstandingItem): number {
+  return Math.max(0, Math.round((item.quantity - item.pull - item.verify) * 1e6) / 1e6)
+}
+
+export function fullyHandled(row: ChecklistRow): boolean {
+  return !!row.handled && row.qtyToPull === 0
+}
+
 export function canBulkFind(row: ChecklistRow, result?: ChecklistResult): boolean {
-  return row.section !== 'verify' && !result?.status && result?.count == null
+  return row.section !== 'verify' && !fullyHandled(row) && !result?.status && result?.count == null
 }
 
 export function canBulkConfirmOut(row: ChecklistRow, result?: ChecklistResult): boolean {
-  return row.section === 'verify' && !result?.status && result?.count == null && !result?.autoUnchecked
+  return row.section === 'verify' && !fullyHandled(row) && !result?.status && result?.count == null && !result?.autoUnchecked
 }
 
 function markedByBatch(run: ChecklistRun, row: ChecklistRow, part: number, batch: string): boolean {
@@ -50,7 +66,8 @@ export function markChecklistPullsFound(run: ChecklistRun, part: number, ids: Re
   const results = { ...run.results }
   for (const row of eligible) {
     const original = results[row.id]
-    results[row.id] = { ...original, note: original?.note ?? '', status: 'found', count: row.qtyToPull, bulkFoundId: batch }
+    results[row.id] = { ...original, note: original?.note ?? '', status: 'found', count: row.qtyToPull, bulkFoundId: batch,
+      ...(row.handled ? {handled: row.handled} : {}) }
   }
   return { ...run, results, lastBulkFound: { ...run.lastBulkFound, [part]: batch } }
 }
@@ -61,6 +78,7 @@ function restoreBulkRows(run: ChecklistRun, matches: (row: ChecklistRow) => bool
     if (!matches(row)) continue
     const restored = { ...results[row.id], status: '' as const, count: null }
     delete restored[marker]
+    delete restored.handled
     if (restored.note || restored.reason || restored.autoUnchecked) results[row.id] = restored
     else delete results[row.id]
   }
@@ -82,7 +100,8 @@ export function markChecklistVerifyOut(run: ChecklistRun, ids: ReadonlySet<strin
   const results = { ...run.results }
   for (const row of eligible) {
     const original = results[row.id]
-    results[row.id] = { ...original, status: 'out', count: 0, note: original?.note ?? '', bulkConfirmedOutId: batch }
+    results[row.id] = { ...original, status: 'out', count: 0, note: original?.note ?? '', bulkConfirmedOutId: batch,
+      ...(row.handled ? {handled: row.handled} : {}) }
   }
   return { ...run, results, lastBulkConfirmedOut: batch }
 }
@@ -113,19 +132,31 @@ function carriedResult(row: ChecklistRow, entry?: ChecklistResult): ChecklistRes
   return { ...entry, count, note: entry?.note ?? '', status: partial ? 'partial-check' : 'skip', autoUnchecked: true }
 }
 
-function addCarry(map: Map<string, Carry>, item: RestockItem, row: ChecklistRow, result: ChecklistResult) {
-  const group = map.get(row.key) ?? {
+function newCarry(item: RestockItem): Carry {
+  return {
     item, units: 0, age: 0, unchecked: false, uncheckedUnits: 0,
     notes: new Set<string>(), details: new Set<string>(),
   }
+}
+
+function addCarry(map: Map<string, Carry>, item: RestockItem, row: ChecklistRow, result: ChecklistResult, reconciled: boolean) {
+  const group = map.get(row.key) ?? newCarry(item)
   const partial = result.status === 'partial-check'
-  const remaining = partial ? Math.max(0, row.qtyToPull - (result.count ?? 0)) : row.qtyToPull
+  const found = partial ? result.count ?? 0 : 0
+  // The shared record already supplies confirmed misses, including those just
+  // handed off. Of a combined pull, only the unlinked remainder can be added.
+  const handled = row.handled ?? result.handled ?? 0
+  const requested = row.qtyToPull + (row.handled ?? 0) - handled
+  const linked = reconciled ? Math.max(0, (row.outstanding?.quantity ?? 0) - handled) : 0
+  const remaining = reconciled && result.status === 'miss' ? 0 : Math.max(0, requested - Math.max(found, linked))
+  if (reconciled && !remaining && !group.outstanding && (result.status === 'miss' || row.outstanding)) return
   const unchecked = result.status === 'skip' || !!result.autoUnchecked
   group.units += remaining
   group.age = Math.max(group.age, row.age + 1)
   group.unchecked ||= unchecked
-  if (unchecked) group.uncheckedUnits += remaining
-  if (partial) group.details.add(`Found ${formatQuantity(result.count)} of ${formatQuantity(row.qtyToPull)}. Verify ${formatQuantity(remaining)} remaining.`)
+  const linkedRemaining = Math.min(group.outstanding?.quantity ?? 0, Math.max(0, linked - found))
+  if (unchecked) group.uncheckedUnits += remaining + linkedRemaining
+  if (partial) group.details.add(`Found ${formatQuantity(found)} of ${formatQuantity(requested)}. Verify ${formatQuantity(remaining + linkedRemaining)} remaining.`)
   for (const note of [row.note, result.note]) {
     // Stored notes are separated by newlines so a second carry does not duplicate older notes.
     for (const line of note.split('\n')) if (line.trim()) group.notes.add(line.trim())
@@ -155,11 +186,16 @@ function snapshotRow(item: RestockItem, section: ChecklistRow['section'], carry?
     if (item.currentStock === null) details.push('Missing from the current inventory export.')
     details.push(...carry.details)
   }
-  return {
+  const row: ChecklistRow = {
     ...item, id: `${section}:${item.key}`, section, qtyToPull,
     age: carry?.age ?? 0, unchecked: carry?.unchecked ?? false,
     detail: details.join(' · '), note: carry ? [...carry.notes].join('\n') : '', part: 1,
   }
+  // Refreshing stock can carry through extra properties from a prior row.
+  delete row.handled
+  if (carry?.outstanding) row.outstanding = carry.outstanding
+  else delete row.outstanding
+  return row
 }
 
 function packetRows(restock: ChecklistRow[], verify: ChecklistRow[], settings: ReportSettings) {
@@ -181,28 +217,75 @@ function packetRows(restock: ChecklistRow[], verify: ChecklistRow[], settings: R
   return { rows, parts: Math.max(1, assignments.length) }
 }
 
+function addOutstanding(
+  open: OutstandingItem[], resolveStock: ReturnType<typeof checklistStockResolver>,
+  pulls: Map<string, Carry>, checks: Map<string, Carry>,
+) {
+  const inventory: Array<InventoryCheck & {key: string}> = []
+  for (const entry of open) {
+    if (!(entry.quantity > 0)) continue
+    const item = resolveStock({
+      key: entry.key, item: entry.item, categoryLabel: entry.category,
+      categories: entry.categories ?? entry.category.split(/\s*(?:›|>>)\s*/),
+      currentStock: entry.stock, firstSeen: 0, qtySold: 0, qtyToPull: 0, isMiscOrSingle: false,
+    })
+    if (!item) continue
+    for (const [map, quantity] of [[pulls, entry.pull], [checks, entry.verify]] as const) {
+      if (!(quantity > 0)) continue
+      map.set(item.key, {
+        ...newCarry(item), age: 1, units: quantity,
+        outstanding: { id: entry.id, quantity, version: entry.version },
+      })
+    }
+    const quantity = inventoryOnlyQuantity(entry)
+    if (quantity > 0) inventory.push({
+      id: entry.id, key: entry.key, item: item.item, category: item.categoryLabel,
+      stock: item.currentStock, quantity, reason: entry.reason, part: 1,
+    })
+  }
+  return inventory
+}
+
+/** Place context after splitting the work so it cannot affect line numbers or packet sizes. */
+function assignInventoryChecks(inventory: ReturnType<typeof addOutstanding>, rows: ChecklistRow[], parts: number): InventoryCheck[] {
+  const byProduct = new Map(rows.map(row => [row.key, row.part]))
+  const byCategory = new Map(rows.map(row => [normalizeName(row.categoryLabel), row.part]))
+  const counts = Array<number>(parts).fill(0)
+  for (const row of rows) counts[row.part - 1] += row.section === 'verify' ? 3 : 1
+  return inventory.sort((a, b) => a.category.localeCompare(b.category) || a.item.localeCompare(b.item)).map(({key, ...check}) => {
+    const category = normalizeName(check.category)
+    const part = byProduct.get(key) ?? byCategory.get(category) ?? counts.indexOf(Math.min(...counts)) + 1
+    byCategory.set(category, part)
+    counts[part - 1]++
+    return { ...check, part }
+  })
+}
+
 export function buildChecklistRun(
   report: DisplayReport, settings: ReportSettings, repeatContext: RepeatReportContext | null,
-  history: ChecklistRun[], id: string, printedAt: string,
+  history: ChecklistRun[], id: string, printedAt: string, outstanding?: OutstandingItem[],
 ): ChecklistRun {
   const kind = repeatContext?.handledFileNames.length ? 'additional' : 'regular'
   const pulls = new Map<string, Carry>()
   const checks = new Map<string, Carry>()
   const handoffNotes: string[] = []
-  if (kind === 'regular' && history.some(run => !run.consumed)) {
+  let inventory: ReturnType<typeof addOutstanding> = []
+  if (kind === 'regular' && (outstanding?.length || history.some(run => !run.consumed))) {
     const resolveStock = checklistStockResolver(report)
+    if (outstanding) inventory = addOutstanding(outstanding, resolveStock, pulls, checks)
     for (const run of history) {
       if (run.consumed) continue
       if (run.note.trim()) {
         handoffNotes.push(`${formatChecklistTimestamp(run.printedAt)} · ${run.note.trim()}`)
       }
       for (const row of run.rows) {
+        if (fullyHandled(row)) continue
         const entry = carriedResult(row, run.results[row.id])
         if (!['skip', 'miss', 'recheck', 'partial-check'].includes(entry.status)) continue
         const item = resolveStock(row)
         if (!item) continue
         const verification = row.section === 'verify' || entry.status === 'recheck' || entry.status === 'partial-check'
-        addCarry(verification ? checks : pulls, item, row, entry)
+        addCarry(verification ? checks : pulls, item, row, entry, outstanding !== undefined)
       }
     }
   }
@@ -220,8 +303,10 @@ export function buildChecklistRun(
   for (const carry of pulls.values()) regular.push(snapshotRow({ ...carry.item, qtySold: 0 }, 'follow', carry))
   for (const carry of checks.values()) verify.push(snapshotRow({ ...carry.item, qtySold: 0 }, 'verify', carry))
 
+  const packet = packetRows(regular, verify, settings)
   return {
-    id, kind, printedAt, ...packetRows(regular, verify, settings), handoffNotes, results: {}, note: '',
+    id, kind, printedAt, ...packet, handoffNotes, results: {}, note: '',
+    ...(inventory.length ? {inventoryChecks: assignInventoryChecks(inventory, packet.rows, packet.parts)} : {}),
     closed: false, consumed: false, settings: { ...settings, printVerifyStock: true },
     inventoryFileName: report.inventoryFileName, salesFileNames: [...report.salesFileNames],
     repeatContext: repeatContext ? { ...repeatContext, handledFileNames: [...repeatContext.handledFileNames] } : null,

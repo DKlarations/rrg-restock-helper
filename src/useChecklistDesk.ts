@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DeskConflict, loadDesk, saveDesk } from './lib/checklistStorage'
 import {
   canBulkConfirmOut, canBulkFind, markChecklistPullsFound, markChecklistVerifyOut,
@@ -6,13 +6,17 @@ import {
 } from './lib/checklist'
 import type { ChecklistResult, ChecklistRun } from './lib/checklistTypes'
 
+import { emptyOutstanding, previewUpdates, reconcileRun, type ItemChange, type ItemSubmission, type OutstandingState } from './lib/outstanding.mjs'
+
 type Snapshot = Awaited<ReturnType<typeof loadDesk>>
 type Edit = (runs: ChecklistRun[]) => ChecklistRun[]
 type TransactionOptions = {
   finishRunId?: string
+  submission?: ItemSubmission
   alreadyApplied?: (runs: ChecklistRun[]) => boolean
   committedAfterLostReply?: (runs: ChecklistRun[]) => boolean
 }
+const emptyLedger = emptyOutstanding()
 const empty: ChecklistResult = { status: '', count: null, note: '' }
 const outcome = (r: ChecklistResult) => JSON.stringify([r.status, r.count, r.autoUnchecked ?? false])
 
@@ -48,7 +52,10 @@ function conflict(label: string): never {
 }
 
 export default function useChecklistDesk() {
+  const [snapshotLedger, setOutstanding] = useState<OutstandingState>()
+  const outstanding = snapshotLedger ?? emptyLedger
   const [runs, setRuns] = useState<ChecklistRun[]>([])
+  const liveRuns = useMemo(() => runs.map(run => run.closed || run.consumed ? run : reconcileRun(outstanding,run)),[runs,outstanding])
   const [ready, setReady] = useState(false)
   const [saving, setSaving] = useState(false)
   const [working, setWorking] = useState(false)
@@ -72,7 +79,7 @@ export default function useChecklistDesk() {
     if (saved.current && snapshot.revision < saved.current.revision) return
     saved.current = snapshot
     updateView(edits.current.reduce((value, apply) => apply(value), snapshot.runs))
-    if (mounted.current) setReady(true)
+    if (mounted.current) { setReady(true); setOutstanding(snapshot.outstanding) }
   }, [updateView])
   const showError = useCallback((problem: unknown, keepConflict = false) => {
     if (mounted.current) {
@@ -166,15 +173,19 @@ export default function useChecklistDesk() {
   function updateResult(runId: string, rowId: string, value: ChecklistResult) {
     const run = projected.current.find(item => item.id === runId)
     if (!run || run.closed || run.consumed) return
-    const before = run.results[rowId] ?? empty
+    const shown = reconcileRun(outstanding,run)
+    const handled = shown.rows.find(row => row.id === rowId)?.handled
+    const before = shown.results[rowId] ?? empty
     const rowName = run.rows.find(row => row.id === rowId)?.item ?? 'this item'
     // Explicitly choosing the same outcome protects it from a later bulk undo.
     // A change to just the note or reason keeps the bulk result undoable.
     const confirmedAgain = (before.bulkFoundId || before.bulkConfirmedOutId) && before.note === value.note && before.reason === value.reason
     edit(runId, item => {
       if (item.closed || item.consumed) return conflict('this closed checklist')
-      const current = item.results[rowId] ?? empty
-      const result = { ...current }
+      const latest = reconcileRun(saved.current?.outstanding ?? outstanding,item)
+      if (latest.rows.find(row => row.id === rowId)?.handled !== handled) return conflict(rowName)
+      const current = latest.results[rowId] ?? empty
+      const result = { ...current, ...(handled ? {handled} : {}) }
       if (outcome(before) !== outcome(value) || confirmedAgain) {
         if (outcome(current) !== outcome(before) && outcome(current) !== outcome(value)) return conflict(rowName)
         Object.assign(result, { status: value.status, count: value.count, autoUnchecked: value.autoUnchecked })
@@ -197,8 +208,8 @@ export default function useChecklistDesk() {
     })
   }
   async function transact(
-    change: (history: ChecklistRun[]) => ChecklistRun[] | null,
-    { finishRunId, alreadyApplied, committedAfterLostReply = alreadyApplied }: TransactionOptions = {},
+    change: (history: ChecklistRun[], state?: OutstandingState) => ChecklistRun[] | null,
+    { finishRunId, submission, alreadyApplied, committedAfterLostReply = alreadyApplied }: TransactionOptions = {},
   ) {
     if (locked.current) return false
     locked.current = true
@@ -208,18 +219,18 @@ export default function useChecklistDesk() {
       for (let retries = 0; ; retries++) {
         const latest = await loadDesk()
         accept(latest)
-        if (alreadyApplied?.(latest.runs)) break
-        const updated = change(latest.runs)
+        if (alreadyApplied?.(latest.runs) || (submission && latest.outstanding?.submissions?.includes(submission.id))) break
+        const updated = change(latest.runs, latest.outstanding)
         if (updated === null) return false
         try {
-          const next = await saveDesk(latest.revision, updated, finishRunId)
+          const next = await saveDesk(latest.revision, updated, finishRunId, submission)
           accept(next)
-          if (finishRunId) setTeamsNotice(next.teamsNotice ? {runId:finishRunId, text:next.teamsNotice} : null)
+          if (finishRunId || submission) setTeamsNotice(next.teamsNotice ? {runId:finishRunId ?? '', text:next.teamsNotice} : null)
           break
         } catch (problem) {
           // Only replay actions with an identifiable, idempotent effect. Printing
           // and finishing retain their existing explicit conflict handling.
-          if (!committedAfterLostReply) throw problem
+          if (!committedAfterLostReply && !submission) throw problem
           if (problem instanceof DeskConflict) {
             if (retries < 3) continue
             throw problem
@@ -228,7 +239,7 @@ export default function useChecklistDesk() {
           // before reporting failure or letting the user retry.
           const remote = await loadDesk()
           accept(remote)
-          if (!committedAfterLostReply(remote.runs)) throw problem
+          if (!committedAfterLostReply?.(remote.runs) && !(submission && remote.outstanding?.submissions?.includes(submission.id))) throw problem
           break
         }
       }
@@ -246,15 +257,25 @@ export default function useChecklistDesk() {
       setWorking(false)
     }
   }
-  function finishChecklist(id: string) {
-    return transact(history => {
-      const run = history.find(item => item.id === id)
+  function submissionFor(changes: ItemChange[], at:string): ItemSubmission {
+    return { id:newBatchId(), changes, at, previews:previewUpdates(outstanding,changes,at) }
+  }
+  function submitItems(changes:ItemChange[], at:string) {
+    return transact(history => history, {submission:submissionFor(changes,at)})
+  }
+  function finishChecklist(id: string, changes?:ItemChange[], at?:string, reviewedResults?:string) {
+    return transact((history, state) => {
+      const raw = history.find(item => item.id === id)
+      const run = raw && state ? reconcileRun(state,raw) : raw
       if (!run || run.closed || run.consumed) return null
+      if (changes && reviewedResults !== JSON.stringify(run.results)) {
+        throw new Error('Checklist results changed. Go back and review the latest answers.')
+      }
       if (!run.rows.length || run.rows.some(row => !run.results[row.id]?.status)) {
         throw new Error('Every line needs a result before finishing this checklist.')
       }
-      return history.map(item => item === run ? {...run, closed:true} : item)
-    }, {finishRunId:id})
+      return history.map(item => item === raw ? {...item, results:run.results, closed:true} : item)
+    }, {finishRunId:id, submission:changes && at ? submissionFor(changes,at) : undefined})
   }
   async function undoNewest(confirmed: ChecklistRun) {
     if (conflicted) return false
@@ -278,15 +299,16 @@ export default function useChecklistDesk() {
     }, {committedAfterLostReply: history => history.every(run => !ids.has(run.id))})
   }
   function changeRun(runId: string, change: (run: ChecklistRun) => ChecklistRun, applied: (run: ChecklistRun) => boolean) {
-    return transact(history => {
-      const run = history.find(item => item.id === runId)
-      if (!run) return null
+    return transact((history,state) => {
+      const raw = history.find(item => item.id === runId)
+      if (!raw || raw.closed || raw.consumed) return null
+      const run = state ? reconcileRun(state,raw) : raw
       const next = change(run)
-      return next === run ? null : history.map(item => item === run ? next : item)
+      return next === run ? null : history.map(item => item === raw ? {...next,rows:raw.rows} : item)
     }, {alreadyApplied: history => history.some(run => run.id === runId && applied(run))})
   }
   async function markRemainingFound(runId: string, part: number) {
-    const run = projected.current.find(item => item.id === runId)
+    const run = liveRuns.find(item => item.id === runId)
     if (!run || run.closed || run.consumed || conflicted) return false
     // Honor the scope the worker saw at click time, then reevaluate those IDs
     // on each shared revision so concurrent answers and count drafts win.
@@ -304,7 +326,7 @@ export default function useChecklistDesk() {
       latest => latest.lastBulkFound?.[part] !== batch && !Object.values(latest.results).some(result => result.bulkFoundId === batch))
   }
   async function markRemainingVerifyOut(runId: string) {
-    const run = projected.current.find(item => item.id === runId)
+    const run = liveRuns.find(item => item.id === runId)
     if (!run || run.closed || run.consumed || conflicted) return false
     const ids = new Set(run.rows.filter(row => canBulkConfirmOut(row, run.results[row.id])).map(row => row.id))
     if (!ids.size) return false
@@ -335,7 +357,7 @@ export default function useChecklistDesk() {
     } else await reload()
   }
   return {
-    runs, ready, saving, working, error, teamsNotice, conflicted, retry, updateResult, updateNote, transact,
+    runs, liveRuns, outstanding, hasLedger:!!snapshotLedger, submitItems, reload, ready, saving, working, error, teamsNotice, conflicted, retry, updateResult, updateNote, transact,
     finishChecklist, undoNewest, clearReports, markRemainingFound, undoBulkFound, markRemainingVerifyOut, undoBulkVerifyOut,
   }
 }

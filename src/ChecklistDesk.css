@@ -101,6 +101,23 @@
 .desk-bulk p, .desk-key-help { margin: 6px 0 0; color: var(--muted); font-size: .77rem; line-height: 1.4; }
 .desk-bulk .desk-link { margin-top: 4px; }
 .desk-index .desk-key-help { margin: 0; padding: 2px 11px 9px; }
+.desk-inventory { border-top:1px solid var(--line); }
+.desk-index-only { grid-column:1 / -1; }
+.desk-inventory > header { padding:10px 12px; background:var(--navy-800); }
+.desk-inventory h4 { margin:3px 0 0; font-size:1rem; }
+.desk-inventory > header > span, .desk-inventory-row small {
+  display:block; margin-top:3px; color:var(--muted); font-size:.78rem; line-height:1.3;
+}
+.desk-inventory-list { padding:0 6px; max-height:24rem; overflow:auto; }
+.desk-inventory-row {
+  display:flex; flex-wrap:wrap; gap:5px; align-items:center; padding:8px 6px; border-bottom:1px solid var(--line);
+}
+.desk-inventory-row > div:first-child { flex:1 1 12rem; min-width:0; }
+.desk-inventory-row .desk-choice { color:#a8eadf; border-color:#457c76; }
+.desk-inventory .desk-group-title { overflow-wrap:anywhere; }
+.desk-label-wrap small.desk-handled, .desk-incoming.desk-handled { color:#a8eadf; font-weight:650; }
+.desk-label-wrap:has(.desk-handled) { display:block; }
+.desk-label-wrap small.desk-handled { text-align:left; margin-top:3px; }
 .desk-inspector-body { min-width: 0; padding: 13px; }
 .desk-section-label { margin: 0; color: var(--blue-200); font-size: .76rem; font-weight: 750; }
 .desk-inspector-body h4 { margin: 5px 0 9px; font-size: clamp(1.15rem, 2.6cqi, 1.55rem); line-height: 1.18; overflow-wrap: anywhere; }

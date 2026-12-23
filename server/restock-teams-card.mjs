@@ -1,3 +1,5 @@
+import { actionNeededDays } from '../src/lib/outstanding.mjs'
+
 const completionDate = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit',
 })
@@ -14,13 +16,13 @@ function confirmedMissing(row, result) {
   return 0
 }
 
-function appendGroups(body, groups) {
+function appendGroups(body, groups, review = false) {
   // Adaptive Card TextRun values, including their string shorthand, are literal text.
   for (const { label, items } of groups.values()) {
     body.push({ type: 'RichTextBlock', inlines: [{ type: 'TextRun', text: label, weight: 'Bolder' }] })
     for (const { name, units, stock, days, status } of items.values()) {
       let line = name + ' - ' + quantity.format(units) + ' missing'
-      if (days >= 3) line += ' · Listed stock ' + (stock == null ? 'unknown' : quantity.format(stock))
+      if (review) line += ' · Listed stock ' + (stock == null ? 'unknown' : quantity.format(stock))
       else if (days) line += ' · Day ' + days
       else if (status === 'partial-out') line += ' · Partial find'
       else if (status === 'out') line += ' · Confirmed out'
@@ -30,6 +32,16 @@ function appendGroups(body, groups) {
 }
 
 export function restockTeamsPayload(run, finishedAt, missDays = new Map()) {
+  return buildCard(run, finishedAt, missDays, actionNeededDays)
+}
+
+// A pre-ledger workflow receipt can be registered only against the exact
+// original card, including both the old section labels and day-three grouping.
+export function legacyRestockTeamsPayload(run, finishedAt, missDays) {
+  return buildCard(run, finishedAt, missDays, 3)
+}
+
+function buildCard(run, finishedAt, missDays, threshold) {
   const reviews = new Map()
   const rechecks = new Map()
   const shortages = new Map()
@@ -39,11 +51,12 @@ export function restockTeamsPayload(run, finishedAt, missDays = new Map()) {
     const missing = confirmedMissing(row, result)
     if (!missing) continue
     const days = result.status === 'miss' ? missDays.get(row.key) : undefined
-    const groups = days >= 3 ? reviews : days ? rechecks : shortages
+    const review = days >= threshold
+    const groups = review ? reviews : days ? rechecks : shortages
     const label = row.categoryLabel.replace(/\s+/g, ' ').trim() || 'Uncategorized'
     // One action per product even if separate parts list it under different headings.
-    const categoryKey = (days >= 3 ? reviewCategories.get(row.key) : undefined) ?? label.normalize('NFKC').toLowerCase()
-    if (days >= 3) reviewCategories.set(row.key, categoryKey)
+    const categoryKey = (review ? reviewCategories.get(row.key) : undefined) ?? label.normalize('NFKC').toLowerCase()
+    if (review) reviewCategories.set(row.key, categoryKey)
     if (!groups.has(categoryKey)) groups.set(categoryKey, { label, items: new Map() })
     const { items } = groups.get(categoryKey)
     const item = items.get(row.key)
@@ -62,13 +75,13 @@ export function restockTeamsPayload(run, finishedAt, missDays = new Map()) {
   const body = [{ type: 'TextBlock', text: title, weight: 'Bolder', size: 'Medium', wrap: true }]
   if (reviews.size) {
     body.push(
-      { type: 'TextBlock', text: 'Action needed · Not found on 3 or more days', color: 'Attention', weight: 'Bolder', wrap: true },
+      { type: 'TextBlock', text: 'Action needed · Not found on ' + threshold + ' or more days', color: 'Attention', weight: 'Bolder', wrap: true },
       { type: 'TextBlock', text: 'Check the sales floor and backstock. If no copies remain and Grindless shows a positive count, set it to 0.', wrap: true },
     )
-    appendGroups(body, reviews)
+    appendGroups(body, reviews, true)
   }
   if (rechecks.size) {
-    body.push({ type: 'TextBlock', text: 'Check again · Not found on 1–2 days', color: 'Accent',
+    body.push({ type: 'TextBlock', text: 'Check again · Not found on 1–' + (threshold - 1) + ' days', color: 'Accent',
       separator: reviews.size > 0, weight: 'Bolder', wrap: true })
     appendGroups(body, rechecks)
   }

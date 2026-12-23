@@ -5,6 +5,7 @@ import {
   undoChecklistVerifyOut, undoNewestChecklistRun,
 } from './checklist'
 import type { ChecklistResult, ChecklistRun } from './checklistTypes'
+import { emptyOutstanding, prepareHandoff, type OutstandingItem } from './outstanding.mjs'
 import { applyReportSettings, buildBaseReport, DEFAULT_SETTINGS, splitReportIntoParts, type ReportSettings } from './restock'
 
 const morning = '2026-12-03T15:00:00.000Z'
@@ -24,6 +25,104 @@ function setResult(run: ChecklistRun, item: string, status: ChecklistResult['sta
   const row = run.rows.find(itemRow => itemRow.item === item)!
   run.results[row.id] = { status, count, note }
 }
+
+function outstanding(item: string, quantity: number, overrides: Partial<OutstandingItem> = {}): OutstandingItem {
+  return { id:'issue-' + item, key:item.toLowerCase(), item, category:'Games', stock:4,
+    stockAt:morning, firstAt:morning, lastAt:morning, days:['2026-12-03'], quantity,
+    pull:quantity, verify:0, version:2, history:[], reason:'miss', ...overrides }
+}
+
+describe('daily work linked to Outstanding Items', () => {
+  it('keeps handoff misses once across regular and Additional, without omitting skipped work or notes', () => {
+    const inventory = ['Games >> Azul,8']
+    const prior = buildChecklistRun(makeReport(['Azul,2'], inventory), DEFAULT_SETTINGS, null, [], 'prior', morning)
+    setResult(prior, 'Azul', 'miss', 0, 'Check the back.')
+    const extra = buildChecklistRun(makeReport(['Azul,1'], inventory), DEFAULT_SETTINGS, repeat, [prior], 'extra', afternoon)
+    setResult(extra, 'Azul', 'miss', 0)
+    const skipped = buildChecklistRun(makeReport(['Azul,2'], inventory), DEFAULT_SETTINGS, repeat, [prior, extra], 'skipped', afternoon)
+    setResult(skipped, 'Azul', 'skip')
+    const {state, history} = prepareHandoff(emptyOutstanding(), [prior, extra, skipped])
+    const next = buildChecklistRun(makeReport(['Azul,1'], inventory), DEFAULT_SETTINGS, null, history, 'next', tomorrow, state.items)
+    expect(next.rows).toMatchObject([{ item:'Azul', qtySold:1, qtyToPull:6, section:'regular', unchecked:true,
+      note:'Check the back.', outstanding:{id:state.items[0].id, quantity:3, version:state.items[0].version} }])
+    expect(next.inventoryChecks).toBeUndefined()
+    expect(next.rows[0].detail).toContain('1 new + 5 carried forward')
+    const resolved = buildChecklistRun(makeReport([], inventory), DEFAULT_SETTINGS, null, history, 'replacement', tomorrow, [])
+    expect(resolved.rows).toMatchObject([{item:'Azul',qtyToPull:2,unchecked:true}])
+    expect(resolved.rows[0].outstanding).toBeUndefined()
+  })
+
+  it('keeps fresh demand and the exact remaining link after another computer accounts for old copies', () => {
+    const inventory = ['Games >> Azul,8']
+    const run = buildChecklistRun(makeReport(['Azul,2'], inventory), DEFAULT_SETTINGS, null, [], 'prior', morning, [outstanding('Azul', 3)])
+    expect(run.rows[0].qtyToPull).toBe(5)
+    setResult(run, 'Azul', 'skip')
+    const next = (items: OutstandingItem[]) =>
+      buildChecklistRun(makeReport([], inventory), DEFAULT_SETTINGS, null, [run], 'next', tomorrow, items)
+    expect(next([outstanding('Azul', 1)]).rows).toMatchObject([{qtyToPull:3,outstanding:{quantity:1}}])
+    expect(next([]).rows).toMatchObject([{qtyToPull:2,section:'follow'}])
+    expect(next([]).rows[0].outstanding).toBeUndefined()
+    setResult(run, 'Azul', 'partial-check', 2)
+    expect(next([outstanding('Azul', 1, {pull:0,verify:1})]).rows)
+      .toMatchObject([{section:'verify',qtyToPull:3,outstanding:{quantity:1}}])
+    // Two copies handled elsewhere left a task for three on the desk. Two of those were found.
+    run.results[run.rows[0].id].handled = 2
+    expect(next([]).rows).toMatchObject([{section:'verify',qtyToPull:1}])
+    run.rows[0].handled = 2
+    run.rows[0].qtyToPull = 3
+    expect(next([]).rows).toMatchObject([{section:'verify',qtyToPull:1}])
+    expect(next([]).rows[0]).not.toHaveProperty('handled')
+  })
+
+  it('prints each separate inventory balance once after a clear, preserving split work and refreshed stock', () => {
+    const settings = {...DEFAULT_SETTINGS, splitReport:true, splitCount:2, ignoreText:'Root'}
+    const report = makeReport(['Azul,1','Root,2','Dice,1'], ['Games >> Azul,4','Games >> Root,0','Misc >> Dice,5',
+      'Games >> Catan,8','Hidey Hole >> Secret,3','Games >> [HH] Hidden,1','Club Memberships >> Discount,2'], settings)
+    const open = [
+      outstanding('Azul', 4, {pull:2,verify:1,reason:'shipment'}),
+      outstanding('Root', 2, {pull:0,reason:'shortage'}),
+      outstanding('Catan', 1), outstanding('Secret', 1), outstanding('Hidden', 1, {pull:0}),
+      outstanding('Employee', 2), outstanding('Discount', 2, {pull:0}), outstanding('Resolved', 0),
+    ]
+    const run = buildChecklistRun(report, settings, null, [], 'new', tomorrow, open)
+    expect(run.rows).toHaveLength(3)
+    expect(run.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({item:'Azul',section:'regular',qtyToPull:3,qtySold:1}),
+      expect.objectContaining({item:'Azul',section:'verify',qtyToPull:1,qtySold:0}),
+      expect.objectContaining({item:'Catan',section:'follow',qtyToPull:1,qtySold:0,currentStock:8}),
+    ]))
+    expect(run.inventoryChecks).toMatchObject([
+      {item:'Azul',quantity:1,reason:'shipment',stock:4},
+      {item:'Root',quantity:2,reason:'shortage',stock:0},
+    ])
+    expect(run.inventoryChecks!.every(check => check.part >= 1 && check.part <= run.parts)).toBe(true)
+    const extra = buildChecklistRun(report, settings, repeat, [run], 'extra', afternoon, open)
+    expect(extra.inventoryChecks).toBeUndefined()
+    expect(extra.rows).toMatchObject([{item:'Azul',qtyToPull:1}])
+    const only = buildChecklistRun(makeReport([], []), settings, null, [], 'only', tomorrow, [open[1]])
+    expect(only.rows).toHaveLength(0)
+    expect(only.inventoryChecks).toMatchObject([{item:'Root',category:'Games',quantity:2,part:1,stock:null}])
+  })
+
+  it('records only the balance still on the desk for bulk actions and preserves ordinary zero-request verifications', () => {
+    const run = buildChecklistRun(makeReport(['Azul,1','Catan,1','Hive,1'], ['Games >> Azul,4','Games >> Catan,4','Games >> Hive,0']),
+      DEFAULT_SETTINGS, null, [], 'new', tomorrow)
+    const row = (item: string) => run.rows.find(r => r.item === item)!
+    row('Azul').handled = 2
+    row('Catan').handled = 1
+    row('Catan').qtyToPull = 0
+    run.rows.push({...row('Hive'),id:'verify:adjusted',qtyToPull:1,handled:2})
+    run.rows.push({...row('Hive'),id:'verify:done',qtyToPull:0,handled:2})
+    const ids = new Set(run.rows.map(r => r.id))
+    const pulls = markChecklistPullsFound(run,1,ids,'pulls')
+    expect(pulls.results).toEqual({[row('Azul').id]:{status:'found',note:'',count:1,handled:2,bulkFoundId:'pulls'}})
+    const verified = markChecklistVerifyOut(pulls,ids,'verify')
+    expect(verified.results['verify:adjusted']).toMatchObject({status:'out',count:0,handled:2})
+    expect(verified.results['verify:done']).toBeUndefined()
+    expect(verified.results[row('Hive').id].status).toBe('out')
+    expect(undoChecklistPullsFound(undoChecklistVerifyOut(verified,'verify'),1,'pulls').results).toEqual({})
+  })
+})
 
 describe('stored Soft restock checklists', () => {
   it('bulk marks only empty pulls in one part, preserves note-only entries, and keeps verify and partially entered counts intact', () => {

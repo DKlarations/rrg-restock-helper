@@ -27,13 +27,15 @@ export async function openLocalDesk(directory = defaultDirectory()) {
   function manifest(desk) { return get(desk, 'manifest') ?? emptyManifest() }
   return {
     manifest,
+    outstanding: desk => get(desk, 'outstanding'),
     run: (desk, id) => get(desk, 'run:' + id),
     teamsReceipt: (desk, id) => get(desk, 'teams:' + id),
     saveTeamsReceipt: (desk, id, receipt) => write.run(desk, 'teams:' + id, JSON.stringify(receipt)),
-    commit(desk, expected, next, changes, removed, reservation) {
+    commit(desk, expected, next, changes, removed, reservation, ledger) {
       db.exec('BEGIN IMMEDIATE')
       try {
-        if (manifest(desk).revision !== expected) {
+        if (manifest(desk).revision !== expected ||
+            (ledger && (get(desk, 'outstandingRevision') ?? 0) !== ledger.revision - 1)) {
           db.exec('ROLLBACK')
           return false
         }
@@ -42,6 +44,10 @@ export async function openLocalDesk(directory = defaultDirectory()) {
         const reserved = reservation
           ? reserve.run(desk, 'teams:' + reservation.id, JSON.stringify(reservation.receipt)).changes === 1
           : false
+        if (ledger) {
+          write.run(desk, 'outstandingRevision', JSON.stringify(ledger.revision))
+          write.run(desk, 'outstanding', JSON.stringify(ledger))
+        }
         write.run(desk, 'manifest', JSON.stringify(next))
         db.exec('COMMIT')
         return {reserved}

@@ -1076,7 +1076,9 @@ main {
 }
 
 .checklist-intake-hint { margin: 12px 25px 0; color: var(--blue-200); }
+.soft-shortcuts { display: flex; gap: 0 20px; flex-wrap: wrap; }
 .checklist-shortcut { display: inline-block; margin-top: 7px; color: var(--blue-200); font-size: .86rem; }
+#outstanding-items { scroll-margin-top: 12px; }
 @media screen and (max-width: 490px) {
   .site-header { gap: 6px; min-height: 104px; }
   .site-header img { width: clamp(32px, 10vw, 48px); height: auto; }

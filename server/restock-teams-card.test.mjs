@@ -54,15 +54,15 @@ describe('restock Teams card', () => {
       { key: 'sleeves', item: 'Sleeves', categoryLabel: 'Accessories', status: 'miss', qtyToPull: 2 },
       { key: 'catan', item: 'Catan', section: 'verify', status: 'out', qtyToPull: 3 },
     ])
-    const payload = restockTeamsPayload(run, finishedAt, new Map([['azul',3], ['paint',3], ['catan',2], ['sleeves',1]]))
+    const payload = restockTeamsPayload(run, finishedAt, new Map([['azul',4], ['paint',5], ['catan',2], ['sleeves',1]]))
     const { body } = payload.attachments[0].content
     expect(body[0].text).toBe('Inventory Not Found - 07/01/2026')
-    expect(body[1]).toMatchObject({ text: 'Action needed · Not found on 3 or more days', color: 'Attention', weight: 'Bolder' })
+    expect(body[1]).toMatchObject({ text: 'Action needed · Not found on 4 or more days', color: 'Attention', weight: 'Bolder' })
     expect(body[2].text).toContain('If no copies remain and Grindless shows a positive count, set it to 0.')
     expect(body.slice(3).map(block => block.text ?? block.inlines[0])).toEqual([
       { type: 'TextRun', text: 'Board Games', weight: 'Bolder' }, 'Azul - 3 missing · Listed stock 8',
       { type: 'TextRun', text: 'Paint', weight: 'Bolder' }, 'White paint - 4 missing · Listed stock 75',
-      'Check again · Not found on 1–2 days',
+      'Check again · Not found on 1–3 days',
       { type: 'TextRun', text: 'Board Games', weight: 'Bolder' }, 'Catan - 1 missing · Day 2',
       { type: 'TextRun', text: 'Accessories', weight: 'Bolder' }, 'Sleeves - 2 missing · Day 1',
       'Confirmed shortages',
@@ -72,12 +72,12 @@ describe('restock Teams card', () => {
     expect(JSON.stringify(payload)).not.toContain('Internal note')
   })
 
-  it('keeps the recheck label on an ordinary day with no action or shortage sections', () => {
+  it('keeps the third distinct miss in Check again and labels the combined quantity Day 3', () => {
     const run = snapshot([{status:'miss', qtyToPull:1}, {status:'miss', part:2, qtyToPull:2}])
-    const { body } = restockTeamsPayload(run, finishedAt, new Map([['azul',2]])).attachments[0].content
+    const { body } = restockTeamsPayload(run, finishedAt, new Map([['azul',3]])).attachments[0].content
     expect(body).toHaveLength(4)
-    expect(body[1]).toMatchObject({text:'Check again · Not found on 1–2 days', color:'Accent', separator:false})
-    expect(body[3].inlines).toEqual(['Azul - 3 missing · Day 2'])
+    expect(body[1]).toMatchObject({text:'Check again · Not found on 1–3 days', color:'Accent', separator:false})
+    expect(body[3].inlines).toEqual(['Azul - 3 missing · Day 3'])
   })
 
   it('preserves zero and negative stock and flags absent or conflicting balances without empty sections', () => {
@@ -88,13 +88,13 @@ describe('restock Teams card', () => {
       { key: 'd', item: 'D', status: 'miss', currentStock: 4 },
       { key: 'd', item: 'D', status: 'miss', currentStock: 5, part: 2 },
     ])
-    const payload = restockTeamsPayload(run, finishedAt, new Map([['azul',3], ['b',3], ['c',3], ['d',3]]))
+    const payload = restockTeamsPayload(run, finishedAt, new Map([['azul',4], ['b',4], ['c',4], ['d',4]]))
     const { body } = payload.attachments[0].content
     expect(body.slice(4).map(line => line.inlines[0])).toEqual([
       'Azul - 5 missing · Listed stock 0', 'B - 5 missing · Listed stock -2',
       '**C** Deluxe - 5 missing · Listed stock unknown', 'D - 10 missing · Listed stock unknown',
     ])
-    expect(restockTeamsPayload(run, finishedAt, new Map([['other',3]]))).toEqual(restockTeamsPayload(run, finishedAt))
+    expect(restockTeamsPayload(run, finishedAt, new Map([['other',4]]))).toEqual(restockTeamsPayload(run, finishedAt))
   })
 
   it('keeps confirmed misses separate from unchecked, unresolved, zero-pull, and found outcomes', () => {
@@ -106,7 +106,7 @@ describe('restock Teams card', () => {
       { status: 'out', section: 'verify', qtyToPull: 0 }, { status: 'miss', autoUnchecked: true },
     ])
     expect(restockTeamsPayload(run, finishedAt)).toBeNull()
-    expect(restockTeamsPayload(run, finishedAt, new Map([['azul',3]]))).toBeNull()
+    expect(restockTeamsPayload(run, finishedAt, new Map([['azul',4]]))).toBeNull()
     expect(restockTeamsPayload(snapshot([]), finishedAt)).toBeNull()
   })
 
@@ -126,6 +126,6 @@ describe('restock Teams card', () => {
     const exact = snapshot([{ status: 'miss', item: 'A' }])
     exact.rows[0].item += 'A'.repeat(28 * 1024 - Buffer.byteLength(JSON.stringify(restockTeamsPayload(exact, finishedAt))))
     expect(restockTeamsPayload(exact, finishedAt)).toBeTruthy()
-    expect(() => restockTeamsPayload(exact, finishedAt, new Map([['azul',3]]))).toThrow(expect.objectContaining({ code: 'RESTOCK_TEAMS_CARD_TOO_LARGE' }))
+    expect(() => restockTeamsPayload(exact, finishedAt, new Map([['azul',4]]))).toThrow(expect.objectContaining({ code: 'RESTOCK_TEAMS_CARD_TOO_LARGE' }))
   })
 })

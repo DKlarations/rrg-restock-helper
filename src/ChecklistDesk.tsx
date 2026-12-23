@@ -3,13 +3,19 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, MessageSquare, Printer, 
 import { PanelReveal, TextStateSwap } from '@rrg/ui-motion'
 import MotionDetails from './MotionDetails'
 import { formatQuantity } from './lib/restock'
-import { canBulkConfirmOut, canBulkFind, canUndoBulkConfirmedOut, canUndoBulkFound, formatChecklistTimestamp } from './lib/checklist'
+import {
+  canBulkConfirmOut, canBulkFind, canUndoBulkConfirmedOut, canUndoBulkFound, formatChecklistTimestamp,
+  fullyHandled, inventoryCheckReason, inventoryOnlyQuantity,
+} from './lib/checklist'
 import { checklistPartLines } from './lib/checklistLines'
-import type { ChecklistResult, ChecklistRow, ChecklistRun } from './lib/checklistTypes'
+import type { ChecklistResult, ChecklistRow, ChecklistRun, InventoryCheck } from './lib/checklistTypes'
+import type { OutstandingItem } from './lib/outstanding.mjs'
 import './ChecklistDesk.css'
 
 type Props = {
   runs: ChecklistRun[]
+  /** The stored rows, before applying another desk's updates for display. */
+  rawRuns?: ChecklistRun[]
   selectedId: string
   onSelect: (id: string) => void
   onUpdateResult: (runId: string, rowId: string, result: ChecklistResult) => void
@@ -23,6 +29,8 @@ type Props = {
   onUndoNewest: (target: ChecklistRun) => Promise<boolean>
   onClearReports: (confirmed: ChecklistRun[]) => Promise<boolean>
   onNextRegular?: () => void
+  outstanding?: OutstandingItem[]
+  onOutstanding?: (id: string, found: boolean) => void
   nextRegularReady?: boolean
   busy: boolean
 }
@@ -36,6 +44,14 @@ const resultTitles: Record<ChecklistResult['status'], string> = {
 const blank: ChecklistResult = { status: '', count: null, note: '' }
 const pullOutcomes = ['found', 'miss', 'skip'] as const
 const verifyOutcomes = ['out', 'verify-found', 'recheck'] as const
+
+function handledLabel(row: ChecklistRow, entry: ChecklistResult) {
+  const remaining = row.qtyToPull > 0
+    ? formatQuantity(row.qtyToPull) + (row.section === 'verify' ? ' left to verify' : ' left to pull')
+    : 'No work left'
+  const summary = entry.status && !fullyHandled(row) ? resultTitles[entry.status] : remaining
+  return `${formatQuantity(row.handled ?? 0)} handled since printing · ${summary}`
+}
 
 function pullChoice(row: ChecklistRow, entry: ChecklistResult, outcome: typeof pullOutcomes[number]): ChecklistResult {
   if (outcome === 'miss') return { ...entry, status: 'miss', count: 0 }
@@ -122,10 +138,10 @@ function ItemEntry({ row, entry, readOnly, busy, update }: {
       aria-keyshortcuts={key} onClick={() => choose(value)}>{label}{key && <kbd aria-hidden="true">{key}</kbd>}</button>
   }
   if (readOnly) return <div className="desk-recorded">
-    <strong>Recorded · {resultTitles[status]}</strong>
+    <strong>{fullyHandled(row) ? 'Already handled' : 'Recorded · ' + resultTitles[status]}</strong>
     {count !== null && <span>Copies found · {formatQuantity(count)}</span>}{warning}
     {entry.note && <p>Item note · {entry.note}</p>}
-    {status === 'retired' && <p>Reason · {entry.reason}</p>}
+    {status === 'retired' && entry.reason && <p>Reason · {entry.reason}</p>}
   </div>
   return <fieldset className="desk-edit" disabled={busy}><legend className="sr-only">Paper result for {row.item}</legend>
     <div className="desk-outcomes">{(isVerify ? verifyOutcomes : pullOutcomes).map((outcome, index) =>
@@ -145,8 +161,44 @@ function ItemEntry({ row, entry, readOnly, busy, update }: {
 
 const pageSize = 25
 
-function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulkFound, onMarkRemainingVerifyOut, onUndoBulkVerifyOut, busy }: Pick<Props,
-  'onUpdateResult' | 'onMarkRemainingFound' | 'onUndoBulkFound' | 'onMarkRemainingVerifyOut' | 'onUndoBulkVerifyOut' | 'busy'> & {run: ChecklistRun, part: number}) {
+function InventoryChecks({ checks, outstanding, onOutstanding, busy }: Pick<Props, 'outstanding' | 'onOutstanding' | 'busy'> & {
+  checks: InventoryCheck[]
+}) {
+  const latest = new Map(outstanding?.map(item => [item.id, item]))
+  return <section className="desk-inventory" aria-label="Inventory Check Needed">
+    <header><p className="desk-section-label">Restock Follow-Up</p>
+      <h4>Inventory Check Needed</h4><span>Optional · No pull required</span></header>
+    <div className="desk-inventory-list">
+      {checks.map((check, index) => {
+        const current = latest.get(check.id)
+        const quantity = current ? Math.min(check.quantity, inventoryOnlyQuantity(current)) : outstanding ? 0 : check.quantity
+        return <Fragment key={check.id}>
+          {checks[index - 1]?.category !== check.category && <h5 className="desk-group-title">{check.category}</h5>}
+          <div className="desk-inventory-row">
+            <div><strong className="desk-line-label">{check.item}</strong>
+              {quantity > 0 ? <>
+                <small>{formatQuantity(quantity)} outstanding · Listed stock {check.stock == null ? 'unknown' : formatQuantity(check.stock)}</small>
+                <small>{inventoryCheckReason(current?.reason ?? check.reason)}</small>
+              </> : <small>{current?.quantity ? 'Updated since printing' : 'Already accounted for'}</small>}
+            </div>
+            {quantity > 0 && current && onOutstanding && <div className="desk-row-actions">
+              <button type="button" className="desk-choice" disabled={busy} onClick={() => onOutstanding(check.id, true)}
+                aria-label={`Found ${check.item}`}>Found</button>
+              <button type="button" className="desk-link" disabled={busy} onClick={() => onOutstanding(check.id, false)}
+                aria-label={`Other actions for ${check.item}`}>Other actions</button>
+            </div>}
+          </div>
+        </Fragment>
+      })}
+    </div>
+  </section>
+}
+
+type PartActions = Pick<Props, 'onUpdateResult' | 'onMarkRemainingFound' | 'onUndoBulkFound' | 'onMarkRemainingVerifyOut' |
+  'onUndoBulkVerifyOut' | 'outstanding' | 'onOutstanding' | 'busy'>
+
+function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulkFound, onMarkRemainingVerifyOut, onUndoBulkVerifyOut,
+  outstanding, onOutstanding, busy }: PartActions & {run: ChecklistRun, part: number}) {
   const [query, setQuery] = useState('')
   const [showAll, setShowAll] = useState(false)
   const [page, setPage] = useState(0)
@@ -159,8 +211,17 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
   const inspector = useRef<HTMLElement>(null)
   const missedPanel = useRef<HTMLElement>(null)
   const lineButtons = useRef(new Map<string, HTMLButtonElement>())
-  const readOnly = run.closed || run.consumed
-  const {ordered, lineNumbers} = useMemo(() => checklistPartLines(run.rows, part), [run.rows, part])
+  const readOnly = run.closed || run.consumed || !run.rows.length
+  const savedResults = readOnly ? run.results : null
+  const {ordered, lineNumbers} = useMemo(() => {
+    // Closed reports use the offset saved with the answer. A later stock
+    // change must never rewrite the task someone already completed.
+    const rows = savedResults ? run.rows.map(row => {
+      const handled = savedResults[row.id]?.handled
+      return handled && !row.handled ? {...row, handled, qtyToPull:Math.max(0, row.qtyToPull - handled)} : row
+    }) : run.rows
+    return checklistPartLines(rows, part)
+  }, [run.rows, savedResults, part])
   const active = ordered.find(row => row.id === selected)
   const result = (row: ChecklistRow) => run.results[row.id] ?? blank
   const title = (row: ChecklistRow) => row.section === 'regular' && run.kind === 'additional' ? 'Additional Restock' : sectionTitles[row.section]
@@ -174,8 +235,10 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
   const matches = ordered.filter(row => {
     if (lineQuery) return Number(lineNumbers.get(row.id)) === Number(lineQuery[1]) || row.item.toLowerCase() === text
     if (text) return row.item.toLowerCase().includes(text)
-    return readOnly || showAll || !result(row).status
+    return readOnly || showAll || !result(row).status || fullyHandled(row)
   })
+  const inventory = run.inventoryChecks?.filter(check => check.part === part && (!text ||
+    (lineQuery ? check.item.toLowerCase() === text : check.item.toLowerCase().includes(text)))) ?? []
   const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / pageSize) - 1))
   const currentMissedPage = Math.min(missedPage, Math.max(0, Math.ceil(missed.length / pageSize) - 1))
   const visible = matches.slice(currentPage * pageSize, (currentPage + 1) * pageSize)
@@ -267,7 +330,7 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
   }
   function removeMiss(row: ChecklistRow) {
     const entry = result(row)
-    if (readOnly || busy || entry.status !== 'miss') return
+    if (readOnly || busy || fullyHandled(row) || entry.status !== 'miss') return
     onUpdateResult(run.id, row.id, {...entry, status:'', count:null})
     setFeedback('Line ' + lineNumbers.get(row.id) + ' · ' + row.item + ' returned to unchecked.')
     search.current?.focus()
@@ -276,7 +339,7 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
     aria-label={'Notes for ' + row.item} onClick={() => select(row, 'notes')}>
     <MessageSquare size={13} aria-hidden="true" />Notes{result(row).note && <span aria-label="has note">•</span>}</button>
   return <div className="desk-columns" onKeyDown={itemKeys}>
-    <nav className="desk-index" aria-label="Paper list">
+    <nav className={run.rows.length ? 'desk-index' : 'desk-index desk-index-only'} aria-label="Paper list">
       <header><h3>Find a missed item</h3></header>
       <div className="desk-search-tools"><label className="desk-search-label"><span>Item name or printed line</span>
         <span className="desk-search-box"><Search size={17} aria-hidden="true" />
@@ -286,7 +349,7 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
         <div className="desk-filter-bar">{!readOnly && <label><input type="checkbox" checked={showAll}
           onChange={event => {setShowAll(event.currentTarget.checked);setPage(0);setHighlight('')}} />Show all lines</label>}
           {verify && <button type="button" className="desk-link" onClick={() => navigate(verify,'detail')}>Go to Verify Stock</button>}
-          <button type="button" className="desk-link desk-jump-misses" onClick={() => {missedPanel.current?.focus();missedPanel.current?.scrollIntoView?.({block:'start'})}}>View marked lines{!readOnly && ' & bulk actions'}</button></div>
+          {run.rows.length > 0 && <button type="button" className="desk-link desk-jump-misses" onClick={() => {missedPanel.current?.focus();missedPanel.current?.scrollIntoView?.({block:'start'})}}>View marked lines{!readOnly && ' & bulk actions'}</button>}</div>
         {part === handoffPart && run.handoffNotes.map((note,index) => <p className="desk-incoming" key={index}><b>Handoff note</b> · {note}</p>)}
       </div>
       <div className="desk-results">
@@ -300,26 +363,28 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
             <div className={'desk-search-row' + (highlight === row.id ? ' desk-highlighted' : '')}>
               <button type="button" ref={node => {if (node) lineButtons.current.set(row.id,node);else lineButtons.current.delete(row.id)}}
                 data-row-id={row.id} className="desk-index-line" aria-pressed={active?.id === row.id}
-                aria-label={'Line ' + number + ', ' + row.item + ', ' + resultTitles[entry.status]}
+                aria-label={'Line ' + number + ', ' + row.item + ', ' + (row.handled ? handledLabel(row, entry) : resultTitles[entry.status])}
                 onFocus={() => setSelected(row.id)} onClick={() => select(row,'detail')}>
                 <span className="desk-line-number">{number}</span><span className="desk-label-wrap"><strong className="desk-line-label">{productName(row)}</strong>
-                  {row.section !== 'verify' && <small>Pull {formatQuantity(row.qtyToPull)}{!entry.status && entry.count !== null && ' · Count entered: ' + formatQuantity(entry.count)}</small>}</span>
+                  {row.handled ? <small className="desk-handled">{handledLabel(row, entry)}</small> :
+                    row.section !== 'verify' && <small>Pull {formatQuantity(row.qtyToPull)}{!entry.status && entry.count !== null && ' · Count entered: ' + formatQuantity(entry.count)}</small>}</span>
                 {entry.status && <Check className="desk-line-done" size={13} aria-hidden="true" />}
               </button>
               <div className="desk-row-actions">{!readOnly && canBulkFind(row,entry) && <button type="button" className="desk-miss-btn"
                 aria-label={'Mark ' + row.item + ' not found'} disabled={busy} onClick={() => markMiss(row)}>Not found</button>}
-                {notesButton(row)}</div>
+                {(!fullyHandled(row) || entry.note) && notesButton(row)}</div>
             </div>
           </Fragment>
         })}
-        {!visible.length && <p className="desk-empty">{text ? 'No matching lines in this part.' : 'No unchecked lines in this part.'}</p>}
+        {!visible.length && !inventory.length && <p className="desk-empty">{text ? 'No matching lines in this part.' : 'No unchecked lines in this part.'}</p>}
       </div>
-      <div className="desk-page"><span>{matches.length ? (currentPage * pageSize + 1) + '–' + (currentPage * pageSize + visible.length) + ' of ' + matches.length + ' lines' : '0 lines'}</span>
+      {(matches.length > 0 || !inventory.length) && <div className="desk-page"><span>{matches.length ? (currentPage * pageSize + 1) + '–' + (currentPage * pageSize + visible.length) + ' of ' + matches.length + ' lines' : '0 lines'}</span>
         {matches.length > pageSize && <div><button type="button" aria-label="Previous page" disabled={!currentPage} onClick={() => {setPage(currentPage - 1);setHighlight('')}}><ChevronLeft size={15} /></button>
-          <button type="button" aria-label="Next page" disabled={(currentPage + 1) * pageSize >= matches.length} onClick={() => {setPage(currentPage + 1);setHighlight('')}}><ChevronRight size={15} /></button></div>}</div>
-      <p className="desk-key-help">Search with a title or a printed line. <kbd>↑</kbd> <kbd>↓</kbd> select a match. <kbd>Enter</kbd> marks it not found.</p>
+          <button type="button" aria-label="Next page" disabled={(currentPage + 1) * pageSize >= matches.length} onClick={() => {setPage(currentPage + 1);setHighlight('')}}><ChevronRight size={15} /></button></div>}</div>}
+      {!readOnly && (matches.length > 0 || !inventory.length) && <p className="desk-key-help">Search with a title or a printed line. <kbd>↑</kbd> <kbd>↓</kbd> select a match. <kbd>Enter</kbd> marks it not found.</p>}
+      {inventory.length > 0 && <InventoryChecks checks={inventory} outstanding={outstanding} onOutstanding={onOutstanding} busy={busy} />}
     </nav>
-    <div className="desk-side">
+    {run.rows.length > 0 && <div className="desk-side">
       <section className="desk-missed" ref={missedPanel} tabIndex={-1} aria-label="Marked not found"><header><h3>Marked not found</h3><span>{missed.length}</span></header>
         {!readOnly && <div className="desk-bulk"><button className="primary-button" type="button" disabled={busy || !openPulls.length}
           onClick={() => onMarkRemainingFound(run.id,part)}>Mark remaining found ({openPulls.length})</button>
@@ -354,30 +419,30 @@ function PaperPart({ run, part, onUpdateResult, onMarkRemainingFound, onUndoBulk
         <div className="desk-inspector-body"><p className="desk-section-label">{title(active)}</p><h4>{active.item}</h4>
           <div className="desk-quantities">{active.section !== 'verify' && <span>Qty to pull <strong>{formatQuantity(active.qtyToPull)}</strong></span>}
             <span>Current stock <strong>{formatQuantity(active.currentStock)}{active.originalStock !== undefined && ' (' + formatQuantity(active.originalStock) + ')'}</strong></span></div>
-          {active.detail && <p className="desk-context">{active.detail}</p>}
+          {!!active.handled && <p className="desk-incoming desk-handled">{handledLabel(active, result(active))}</p>}
+          {active.detail && <p className="desk-context">{!!active.handled && 'On paper · '}{active.detail}</p>}
           {active.note && <p className="desk-context"><b>Prior note</b> · {active.note}</p>}
           {active.unchecked && <p className="desk-context">Unchecked on the prior sheet</p>}
-          <ItemEntry key={active.id} row={active} entry={result(active)} readOnly={readOnly} busy={busy}
+          <ItemEntry key={active.id} row={active} entry={result(active)} readOnly={readOnly || fullyHandled(active)} busy={busy}
             update={value => onUpdateResult(run.id,active.id,value)} />
         </div></section>}
-    </div>
+    </div>}
     <p className="sr-only" role="status">{feedback}</p>
   </div>
 }
 
-function RunDesk({ run, onNote, onFinish, ...actions }: Pick<Props, 'onUpdateResult' | 'onNote' | 'onFinish' |
-  'onMarkRemainingFound' | 'onUndoBulkFound' | 'onMarkRemainingVerifyOut' | 'onUndoBulkVerifyOut' | 'busy'> & { run: ChecklistRun }) {
+function RunDesk({ run, onNote, onFinish, ...actions }: PartActions & Pick<Props, 'onNote' | 'onFinish'> & { run: ChecklistRun }) {
   const [part, setPart] = useState(run.rows.find(row => !run.results[row.id]?.status)?.part ?? 1)
   const entered = run.rows.filter(row => run.results[row.id]?.status).length
-  const readOnly = run.closed || run.consumed
+  const readOnly = run.closed || run.consumed || !run.rows.length
   return <>
-    <div className="desk-progress">
+    {(run.rows.length > 0 || run.parts > 1) && <div className="desk-progress">
       {run.parts > 1 ? <label>Printed part<select value={part} onChange={event => setPart(Number(event.currentTarget.value))}>
         {Array.from({ length: run.parts }, (_, index) => <option key={index} value={index + 1}>Part {index + 1} of {run.parts}</option>)}</select></label>
         : <span>Part 1 of 1</span>}
       <div><progress value={entered} max={run.rows.length || 1} aria-label="Checklist progress" />
         <span aria-live="polite"><TextStateSwap>{entered + ' of ' + run.rows.length + ' entered'}</TextStateSwap></span></div>
-    </div>
+    </div>}
     <PaperPart key={part} run={run} part={part} {...actions} />
     <div className="desk-bottom">
       {readOnly ? run.note && <p className="desk-context">Handoff note · {run.note}</p>
@@ -391,9 +456,9 @@ function RunDesk({ run, onNote, onFinish, ...actions }: Pick<Props, 'onUpdateRes
 
 type ReportAction = { kind: 'choose' } | { kind: 'undo'; target: ChecklistRun } | { kind: 'clear'; reports: ChecklistRun[] }
 
-export default function ChecklistDesk({ runs, selectedId, onSelect, onReprint, onUndoNewest, onClearReports, onNextRegular, nextRegularReady, ...actions }: Props) {
+export default function ChecklistDesk({ runs, rawRuns = runs, selectedId, onSelect, onReprint, onUndoNewest, onClearReports, onNextRegular, nextRegularReady, ...actions }: Props) {
   const run = runs.find(item => item.id === selectedId) ?? runs[0]
-  const newest = runs.at(-1)
+  const newest = rawRuns.at(-1)
   const [action, setAction] = useState<ReportAction | null>(null)
   const open = action !== null
   const confirmLabel = action?.kind === 'undo' ? 'Undo newest report' : 'Clear all reports'
@@ -447,12 +512,13 @@ export default function ChecklistDesk({ runs, selectedId, onSelect, onReprint, o
         {action.kind === 'choose' && <div className="desk-report-options">
           <button type="button" className="secondary-button" disabled={actions.busy || !newest} onClick={() => { if (newest) setAction({kind:'undo', target:newest}) }}>
             <Undo2 size={17} aria-hidden="true" />Undo newest report</button>
-          <button type="button" className="secondary-button" disabled={actions.busy || !runs.length} onClick={() => setAction({kind:'clear', reports:runs})}>
+          <button type="button" className="secondary-button" disabled={actions.busy || !rawRuns.length} onClick={() => setAction({kind:'clear', reports:rawRuns})}>
             <Trash2 size={17} aria-hidden="true" />Clear all reports</button>
         </div>}
         {action.kind === 'undo' && <p id="desk-delete-description">This removes the {action.target.kind === 'additional' ? 'Additional' : 'Regular'} report printed {formatChecklistTimestamp(action.target.printedAt)} from shared history, including its checklist results and notes.
-          {action.target.kind === 'regular' ? ' Any pending items it carried from earlier reports will return to the queue for the next regular restock.' : ' Earlier reports will keep their pending items.'}</p>}
-        {action.kind === 'clear' && <p id="desk-delete-description">This permanently clears {action.reports.length} saved {action.reports.length === 1 ? 'report' : 'reports'} from shared history, including all checklist results, notes and pending items. This cannot be undone.</p>}
+          {action.target.kind === 'regular' ? ' Unfinished work from earlier reports will return to the queue for the next regular restock.' : ' Earlier reports will keep their pending items.'}
+          {' '}Outstanding Items keeps recorded inventory activity and Teams history.</p>}
+        {action.kind === 'clear' && <p id="desk-delete-description">This permanently clears {action.reports.length} saved {action.reports.length === 1 ? 'report' : 'reports'} from the queue, including all checklist results, notes and pending items on those reports. Outstanding Items keeps open discrepancies, recorded inventory activity and Teams history. This cannot be undone.</p>}
         <div className="desk-delete-actions">
           <button ref={cancelRef} type="button" className="secondary-button" disabled={deleting} onClick={() => closeDelete()}>Cancel</button>
           {action.kind !== 'choose' && <button type="button" className="secondary-button desk-delete-confirm" disabled={deleting || actions.busy} onClick={() => void confirmDelete()}>

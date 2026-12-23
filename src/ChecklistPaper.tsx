@@ -1,28 +1,12 @@
-import { Fragment, type CSSProperties } from 'react'
+import { Fragment } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { RepeatErrors, RepeatPrintSources } from './RepeatRestockPanel'
-import { formatChecklistTimestamp } from './lib/checklist'
+import { formatChecklistTimestamp, inventoryCheckReason } from './lib/checklist'
 import { checklistPartLines } from './lib/checklistLines'
-import type { ChecklistRow, ChecklistRun } from './lib/checklistTypes'
-import { formatQuantity, type ReportSettings } from './lib/restock'
+import type { ChecklistRow, ChecklistRun, InventoryCheck } from './lib/checklistTypes'
+import { paperLineStyle, paperStyle } from './lib/paperStyle'
+import { formatQuantity } from './lib/restock'
 import './ChecklistPaper.css'
-
-const densities = {
-  microcompact: ['0','0.04rem','0.03rem','1.05rem','0.82rem'],
-  subcompact: ['0.06rem','0.12rem','0.08rem','1.35rem','0.95rem'],
-  compact: ['0.15rem','0.2rem','0.13rem','1.65rem','1.03rem'],
-  standard: ['0.23rem','0.34rem','0.2rem','1.95rem','1.1rem'],
-  roomy: ['0.4rem','0.55rem','0.28rem','2.25rem','1.18rem'],
-}
-
-function paperStyle(settings: ReportSettings): CSSProperties {
-  const [row, category, verify, height, mark] = densities[settings.rowDensity] ?? densities.compact
-  return {
-    '--print-font-size': `${settings.printFontSize}pt`, '--report-row-padding': row,
-    '--category-row-padding': category, '--verify-category-row-padding': verify,
-    '--report-row-min-height': height, '--pull-checkbox-size': mark,
-  } as CSSProperties
-}
 
 function TableHead() {
   return <div className="report-row report-table-header">
@@ -71,6 +55,30 @@ function SectionRows({ rows, headings, lineNumbers }: {
   })}</>
 }
 
+function InventoryChecks({ checks, headings }: { checks: InventoryCheck[]; headings: boolean }) {
+  const groups = new Map<string, InventoryCheck[]>()
+  for (const check of checks) {
+    const category = headings ? check.category : ''
+    const group = groups.get(category)
+    if (group) group.push(check)
+    else groups.set(category, [check])
+  }
+  return <section className="paper-inventory">
+    <h4>Inventory Check Needed <span>No pull required</span></h4>
+    <table aria-label="Inventory Check Needed">
+      <thead><tr><th scope="col">Item</th><th scope="col">Outstanding</th><th scope="col">Listed stock</th></tr></thead>
+      {[...groups].map(([category, items]) => <tbody key={category}>
+        {category && <tr><th scope="rowgroup" colSpan={3}>{category}</th></tr>}
+        {items.map(check => <tr key={check.id}>
+          <td><strong>{check.item}</strong> <span>{inventoryCheckReason(check.reason)}</span></td>
+          <td><strong>{formatQuantity(check.quantity)}</strong></td>
+          <td>{check.stock == null ? 'Unknown' : formatQuantity(check.stock)}</td>
+        </tr>)}
+      </tbody>)}
+    </table>
+  </section>
+}
+
 export default function ChecklistPaper({ run }: { run: ChecklistRun }) {
   const additional = run.kind === 'additional'
   const split = run.settings.splitReport
@@ -85,28 +93,29 @@ export default function ChecklistPaper({ run }: { run: ChecklistRun }) {
     <div className="report-summary-strip"><span><strong>{stockRows.length}</strong> items</span>
       <span><strong>{formatQuantity(stockRows.reduce((sum, item) => sum + item.qtyToPull, 0))}</strong> units to pull</span>
       <span><strong>{new Set(stockRows.map(row => row.categoryLabel)).size}</strong> sections</span></div>
-    {!run.rows.length && !run.handoffNotes.length && <div className="empty-report">{additional && !run.repeatErrors.length
+    {!run.rows.length && !run.handoffNotes.length && !run.inventoryChecks?.length && <div className="empty-report">{additional && !run.repeatErrors.length
       ? 'No additional sales to restock.' : 'No in-stock restock items remain with the current settings.'}</div>}
     {Array.from({ length:run.parts }, (_, i) => {
       const number = i + 1
       const { groups: [regular, follow, verify], lineNumbers } = checklistPartLines(run.rows, number)
       const notes = number === handoffPart ? run.handoffNotes : []
+      const checks = run.inventoryChecks?.filter(check => check.part === number) ?? []
+      const hasFollowUp = follow.length > 0 || notes.length > 0 || checks.length > 0
       const work = regular.length + follow.length + verify.length * 3
       const headings = run.settings.showCategoryHeadings
-      const digits = String(lineNumbers.size).length
-      // Size long IDs in points so the smaller table header shares the same column width.
-      const lineStyle = digits > 3 ? { '--paper-line-width': `${digits * .67 * run.settings.printFontSize}pt` } as CSSProperties : undefined
+      const lineStyle = paperLineStyle(run.settings, lineNumbers.size)
       return <section className={split ? 'split-report-part' : 'report-part'} key={number} style={lineStyle}>
         {split && <div className="split-part-heading"><strong>{additional ? 'ADDITIONAL RESTOCK' : 'RESTOCK'} PART {number} OF {run.parts}</strong>
           <span>{regular.length + follow.length} restock · {verify.length} verify · {work} work unit{work === 1 ? '' : 's'}</span></div>}
         {split && number > 1 && <p className="paper-continuation">{date}</p>}
         {additional && number > 1 && run.repeatContext && <RepeatPrintSources context={run.repeatContext} salesFileNames={run.salesFileNames} showGenerated />}
         {regular.length > 0 && <section className="paper-regular-section">
-          {(follow.length > 0 || notes.length > 0) && <h3>Regular Restock</h3>}
+          {hasFollowUp && <h3>Regular Restock</h3>}
           <SectionRows rows={regular} headings={headings} lineNumbers={lineNumbers} /></section>}
-        {(follow.length > 0 || notes.length > 0) && <section className="paper-follow-section">
+        {hasFollowUp && <section className="paper-follow-section">
           <h3>Restock Follow-Up</h3>{notes.map((note,index) => <p className="paper-handoff" key={index}><b>Handoff ·</b> {note}</p>)}
-          {follow.length > 0 && <SectionRows rows={follow} headings={headings} lineNumbers={lineNumbers} />}</section>}
+          {follow.length > 0 && <SectionRows rows={follow} headings={headings} lineNumbers={lineNumbers} />}
+          {checks.length > 0 && <InventoryChecks checks={checks} headings={headings} />}</section>}
         <section className={`verify-section${split ? ' packet-verify-section' : ''}${verify.length ? '' : ' verify-empty'}`}>
           <div className="verify-heading">{verify.length > 0 && <AlertTriangle size={20} aria-hidden="true" />}<div><h3>VERIFY STOCK</h3>
             <p>{verify.length ? 'Check the physical stock and record what you find.'

@@ -8,6 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
+    "preview:outstanding": "node scripts/preview-outstanding.mjs",
+    "test:outstanding-browser": "node scripts/check-outstanding-browser.mjs --preview",
     "test": "vitest run",
     "test:inventory-browser": "node scripts/check-inventory-browser.mjs",
     "typecheck": "tsc -b --pretty false"
@@ -30,6 +32,7 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.4",
+    "fflate": "^0.8.4",
     "jsdom": "^30.0.1",
     "oxlint": "^1.75.0",
     "playwright-core": "^1.66.0",

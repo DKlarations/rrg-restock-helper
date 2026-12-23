@@ -5,11 +5,16 @@ import { ChecklistError, emptyManifest } from './checklist-api.mjs'
 const commitScript = `
 local revision = redis.call('HGET',KEYS[1],'revision') or '0'
 if revision ~= ARGV[1] then return 0 end
+if ARGV[7] ~= '' then
+  local version = redis.call('HGET',KEYS[1],'outstandingRevision') or '0'
+  if tonumber(version) + 1 ~= tonumber(ARGV[7]) then return 0 end
+  redis.call('HSET',KEYS[1],'outstandingRevision',ARGV[7],'outstanding',ARGV[8])
+end
 local pairsCount = tonumber(ARGV[4])
 for i = 1,pairsCount do
-  redis.call('HSET',KEYS[1],ARGV[5 + i*2],ARGV[6 + i*2])
+  redis.call('HSET',KEYS[1],ARGV[7 + i*2],ARGV[8 + i*2])
 end
-for i = 7 + pairsCount*2,#ARGV do redis.call('HDEL',KEYS[1],ARGV[i]) end
+for i = 9 + pairsCount*2,#ARGV do redis.call('HDEL',KEYS[1],ARGV[i]) end
 redis.call('HSET',KEYS[1],'manifest',ARGV[3],'revision',ARGV[2])
 if ARGV[5] ~= '' and redis.call('HSETNX',KEYS[1],ARGV[5],ARGV[6]) == 1 then return 2 end
 return 1`
@@ -36,16 +41,31 @@ export function redisDesk(env = process.env, request = fetch) {
     const raw = await command(['HGET',key(desk),field])
     return raw === null ? null : JSON.parse(raw)
   }
+  // A damaged optional link must never make the checklist itself unreadable.
+  function historicalLink(raw) {
+    if (!raw) return null
+    let link
+    try { link = JSON.parse(raw) } catch { return null }
+    if (env.RESTOCKULATOR_TEAMS_TEAM_ID && link?.teamId !== env.RESTOCKULATOR_TEAMS_TEAM_ID) return null
+    if (env.RESTOCKULATOR_TEAMS_CHANNEL_ID && link?.channelId !== env.RESTOCKULATOR_TEAMS_CHANNEL_ID) return null
+    return link
+  }
   return {
     manifest: async desk => await get(desk,'manifest') ?? emptyManifest(),
+    outstanding: desk => get(desk, 'outstanding'),
+    async history(desk, ids) {
+      const values = await command(['HMGET',key(desk),...ids.flatMap(id => ['run:' + id,'teams:' + id,'teamsLink:' + id])])
+      return ids.map((_, i) => [JSON.parse(values[3*i]),JSON.parse(values[3*i+1]),historicalLink(values[3*i+2])])
+    },
     run: (desk, id) => get(desk,'run:' + id),
     teamsReceipt: (desk, id) => get(desk,'teams:' + id),
     saveTeamsReceipt: (desk, id, receipt) => command(['HSET',key(desk),'teams:' + id,JSON.stringify(receipt)]),
-    async commit(desk, expected, next, changes, removed, reservation) {
+    async commit(desk, expected, next, changes, removed, reservation, ledger) {
       const pairs = changes.flatMap(run => ['run:' + run.id, JSON.stringify({version:next.revision,run})])
       const value = await command(['EVAL',commitScript,'1',key(desk),String(expected),String(next.revision),
         JSON.stringify(next),String(changes.length),reservation ? 'teams:' + reservation.id : '',
-        reservation ? JSON.stringify(reservation.receipt) : '',...pairs,...removed.map(id => 'run:' + id)])
+        reservation ? JSON.stringify(reservation.receipt) : '',ledger ? String(ledger.revision) : '',
+        ledger ? JSON.stringify(ledger) : '',...pairs,...removed.map(id => 'run:' + id)])
       return value === 0 ? false : {reserved:value === 2}
     },
   }

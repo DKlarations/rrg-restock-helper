@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChecklistDesk from './ChecklistDesk'
 import { DEFAULT_SETTINGS } from './lib/restock'
 import type { ChecklistRow, ChecklistRun } from './lib/checklistTypes'
+import type { OutstandingItem } from './lib/outstanding.mjs'
 
 function row(id: string, changes: Partial<ChecklistRow> = {}): ChecklistRow {
   return { id, key: id, item: id, categories: ['Board Games'], categoryLabel: 'Board Games',
@@ -25,13 +26,17 @@ const bulk = vi.fn()
 const undo = vi.fn()
 const bulkVerifyOut = vi.fn()
 const undoVerifyOut = vi.fn()
-function Desk({ seed, sharedRuns }: {seed: ChecklistRun[]; sharedRuns?: ChecklistRun[]}) {
+const onOutstanding = vi.fn()
+function Desk({ seed, sharedRuns, rawRuns, outstanding }: {
+  seed: ChecklistRun[]; sharedRuns?: ChecklistRun[]; rawRuns?: ChecklistRun[]; outstanding?: OutstandingItem[]
+}) {
   const [runs, setRuns] = useState(seed)
   const [selected, select] = useState(seed[0]?.id ?? '')
   function change(id: string, apply: (value: ChecklistRun) => ChecklistRun) {
     setRuns(old => old.map(value => value.id === id ? apply(value) : value))
   }
   return <ChecklistDesk runs={sharedRuns ?? runs} selectedId={selected} onSelect={select} onReprint={reprint} busy={false}
+    rawRuns={rawRuns} outstanding={outstanding} onOutstanding={onOutstanding}
     onUndoNewest={async target => {
       const deleted = await undoNewest(target)
       if (deleted) setRuns(old => old.filter(item => item.id !== target.id))
@@ -77,6 +82,81 @@ function openItem(item: string) {
 const search = (value: string) => fireEvent.change(screen.getByRole('searchbox'), {target:{value}})
 
 describe('Search and mark paper checklist', () => {
+  it('allows reprinting a check-only packet with no work to finish', () => {
+    const packet = run('checks', [], {parts:1,closed:true,inventoryChecks:[
+      {id:'azul',item:'Azul',category:'Games',quantity:2,reason:'shipment',stock:4,part:1},
+    ]})
+    render(<Desk seed={[packet]} />)
+    expect(screen.getByRole('region',{name:'Inventory Check Needed'})).toBeTruthy()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(screen.queryByRole('button',{name:'Finish checklist'})).toBeNull()
+    expect(screen.queryByRole('button',{name:/Mark remaining/})).toBeNull()
+    click('Reprint')
+    expect(reprint).toHaveBeenCalledWith('checks')
+  })
+
+  it('opens optional product actions without assigning results or affecting progress, bulk actions and Finish', () => {
+    const check = {id:'orig',item:'Azul',category:'Games',quantity:2,reason:'shipment',stock:6,part:1}
+    const item: OutstandingItem = {...check,key:'azul',stockAt:'',firstAt:'',lastAt:'',days:[],history:[],
+      version:2,pull:0,verify:0,reason:'shipment'}
+    const seed = [run('packet', [row('Catan'),row('Root',{section:'verify',qtyToPull:0,part:2})], {inventoryChecks:[check]})]
+    const {rerender} = render(<Desk seed={seed} outstanding={[item]} />)
+    expect(screen.getByText('0 of 2 entered')).toBeTruthy()
+    expect(screen.getByRole('button',{name:'Mark remaining found (1)'})).toBeTruthy()
+    expect(screen.getByRole('button',{name:'Mark remaining Confirmed out (1)'})).toBeTruthy()
+    search('azul')
+    fireEvent.keyDown(screen.getByRole('searchbox'),{key:'Enter'})
+    click('Found Azul')
+    click('Other actions for Azul')
+    expect(onOutstanding.mock.calls).toEqual([['orig',true],['orig',false]])
+    expect(update).not.toHaveBeenCalled()
+    expect(screen.queryByText('No matching lines in this part.')).toBeNull()
+    rerender(<Desk seed={seed} outstanding={[{...item,quantity:1}]} />)
+    expect(screen.getByText('1 outstanding · Listed stock 6')).toBeTruthy()
+    search('')
+    click('Mark Catan not found')
+    fireEvent.change(screen.getByRole('combobox',{name:'Printed part'}),{target:{value:'2'}})
+    expect(screen.queryByRole('region',{name:'Inventory Check Needed'})).toBeNull()
+    openItem('Root')
+    click('Confirmed out')
+    click('Finish checklist')
+    expect(screen.getByText('Checklist finished')).toBeTruthy()
+    fireEvent.change(screen.getByRole('combobox',{name:'Printed part'}),{target:{value:'1'}})
+    expect(screen.getByRole('button',{name:'Found Azul'})).toBeTruthy()
+    rerender(<Desk seed={seed} outstanding={[]} />)
+    expect(screen.queryByRole('button',{name:'Found Azul'})).toBeNull()
+    expect(screen.getByText('Already accounted for')).toBeTruthy()
+  })
+
+  it('highlights another desk’s completed work and only allows a result for the remaining units', () => {
+    const packet = run('packet', [
+      row('Catan',{qtyToPull:1,handled:2,detail:'1 new + 2 carried forward'}),
+      row('Azul',{qtyToPull:0,handled:3}),
+    ], {results:{Azul:{status:'retired',count:0,note:'',handled:3,reason:'Handled in Outstanding Items'}}})
+    render(<Desk seed={[packet]} />)
+    expect(screen.getByText('1 of 2 entered')).toBeTruthy()
+    expect(list().getByText('2 handled since printing · 1 left to pull')).toBeTruthy()
+    expect(list().getByText('3 handled since printing · No work left')).toBeTruthy()
+    expect(screen.getByRole('button',{name:'Mark remaining found (1)'})).toBeTruthy()
+    openItem('Azul')
+    expect(screen.queryByRole('spinbutton')).toBeNull()
+    expect(screen.queryByRole('button',{name:'Mark Azul not found'})).toBeNull()
+    openItem('Catan')
+    expect(screen.getByText('On paper · 1 new + 2 carried forward')).toBeTruthy()
+    click('Found')
+    expect(update.mock.calls).toEqual([['packet','Catan',{status:'found',count:1,note:''}]])
+  })
+
+  it('keeps a completed partial handoff visible from its stored result without editing the original paper', () => {
+    const packet = run('packet', [row('Catan')], {closed:true,results:{Catan:{status:'found',count:1,note:'',handled:2}}})
+    render(<Desk seed={[packet]} />)
+    expect(list().getByText('2 handled since printing · Found')).toBeTruthy()
+    openItem('Catan')
+    expect(screen.getByRole('region',{name:'Selected item entry'}).textContent).toContain('Qty to pull 1')
+    expect(packet.rows[0].qtyToPull).toBe(3)
+    expect(packet.rows[0].handled).toBeUndefined()
+  })
+
   it('shows how to start a checklist only while the queue is empty', () => {
     const { rerender } = render(<Desk seed={[]} />)
     const desk = screen.getByRole('region', {name:'Checklist Confirmation'})
@@ -141,14 +221,15 @@ describe('Search and mark paper checklist', () => {
 
   it.each(['Undo newest report', 'Clear all reports'])('freezes the reviewed history for %s and exposes newer history after a failed save', async choice => {
     const reports = [run('first', [row('Azul')]), run('second', [row('Hive')])]
+    const projected = [reports[0],run('second', [row('Hive',{handled:2,qtyToPull:1})])]
     const newer = [...reports, run('third', [row('Scout')])]
     undoNewest.mockResolvedValue(false)
     clearReports.mockResolvedValue(false)
-    const { rerender } = render(<Desk seed={reports} />)
+    const { rerender } = render(<Desk seed={projected} rawRuns={reports} />)
     const icon = screen.getByRole('button', { name: 'Manage reports' })
     fireEvent.click(icon)
     click(choice)
-    rerender(<Desk seed={reports} sharedRuns={newer} />)
+    rerender(<Desk seed={projected} rawRuns={newer} sharedRuns={newer} />)
     const dialog = screen.getByRole('dialog', { name: choice + '?' })
     if (choice === 'Clear all reports') {
       expect(dialog.textContent).toContain('2 saved reports')
@@ -157,6 +238,8 @@ describe('Search and mark paper checklist', () => {
       expect(dialog.textContent).toContain('Regular report printed Dec 3, 2026')
       expect(dialog.textContent).toContain('will return to the queue for the next regular restock')
     }
+    expect(dialog.textContent).toContain('Outstanding Items keeps')
+    expect(dialog.textContent).toContain('recorded inventory activity and Teams history')
     await act(async () => {
       fireEvent.click(within(dialog).getByRole('button', { name: choice }))
     })

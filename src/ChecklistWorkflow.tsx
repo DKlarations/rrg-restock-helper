@@ -2,6 +2,8 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, 
 import { flushSync } from 'react-dom'
 import { TextStateSwap } from '@rrg/ui-motion'
 import ChecklistDesk from './ChecklistDesk'
+import OutstandingItems, { FinishReview } from './OutstandingItems'
+import { finishProposals, prepareHandoff, type ItemChange, type OutstandingState } from './lib/outstanding.mjs'
 import ChecklistPaper from './ChecklistPaper'
 import useChecklistDesk from './useChecklistDesk'
 import { buildChecklistRun, formatChecklistTimestamp, startChecklistRun } from './lib/checklist'
@@ -9,7 +11,7 @@ import type { ChecklistRun } from './lib/checklistTypes'
 import type { BaseReport, DisplayReport, ReportSettings } from './lib/restock'
 import type { RepeatReportContext } from './RepeatRestockPanel'
 
-export type ChecklistControls = { print: () => void; focusEntry: () => void }
+export type ChecklistControls = { print: () => void; focusEntry: () => void; openItems: () => void }
 type Props = {
   ref: Ref<ChecklistControls>
   report: DisplayReport | null
@@ -17,6 +19,7 @@ type Props = {
   settings: ReportSettings
   repeatContext: RepeatReportContext | null
   previewDate: string
+  onOutstandingCount: (count:number) => void
   onPaperRows: (rows:number) => void
   onPrepare: () => void
   onIssued: (source: BaseReport | null) => void
@@ -26,8 +29,33 @@ function showPanel(element: HTMLElement | null) {
 }
 const pendingLines = (run: ChecklistRun) => run.rows.filter(row => !run.results[row.id]?.status).length
 
-export default function ChecklistWorkflow({ref, report, source, settings, repeatContext, previewDate, onPaperRows, onIssued, onPrepare}: Props) {
+export default function ChecklistWorkflow({ref, report, source, settings, repeatContext, previewDate, onPaperRows, onOutstandingCount, onIssued, onPrepare}: Props) {
   const desk = useChecklistDesk()
+  const [showItems,setShowItems] = useState(window.location.hash === '#outstanding-items')
+  const itemsRef = useRef<HTMLDivElement>(null)
+  const linkedItems = useRef(showItems)
+  useEffect(() => {
+    if (!linkedItems.current || !desk.ready) return
+    linkedItems.current = false
+    if (window.location.hash === '#outstanding-items') showPanel(itemsRef.current)
+  },[desk.ready])
+  const [focusItem,setFocusItem] = useState<{id:string, found:boolean}>()
+  const [review,setReview] = useState<{id:string, proposals:ItemChange[], results:string}>()
+  useEffect(() => {
+    if (desk.ready) onOutstandingCount(desk.outstanding.items.filter(item => item.quantity > 0).length)
+  },[desk.ready,desk.outstanding,onOutstandingCount])
+  function openItems(id?:string,found=false) {
+    setShowItems(true)
+    setFocusItem(id ? {id,found} : undefined)
+    if (!id) showPanel(itemsRef.current)
+  }
+  function requestFinish(id:string) {
+    const run = desk.liveRuns.find(current => current.id === id)
+    if (!run) return
+    const proposals = finishProposals(desk.outstanding,run)
+    if (proposals.length) setReview({id,proposals,results:JSON.stringify(run.results)})
+    else void desk.finishChecklist(id)
+  }
   const [selected, setSelected] = useState('')
   const [printTarget, setPrintTarget] = useState<ChecklistRun | null>(null)
   const [nativePrintId, setNativePrintId] = useState('')
@@ -44,9 +72,13 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     ? desk.runs.find(run => run.id === issuedFrom.id) : undefined
   const issuedSource = issued ? source : null
   useEffect(() => { onIssued(issuedSource) }, [issuedSource, onIssued])
-  const preview = useMemo(() => issued ?? (report ? buildChecklistRun(report,settings,repeatContext,desk.runs,'preview',previewDate) : null),
-    [issued,report,settings,repeatContext,desk.runs,previewDate])
-  const openRuns = desk.runs.filter(run => !run.closed && !run.consumed)
+  const preview = useMemo(() => {
+    if (issued || !report) return issued ?? null
+    const prepared = prepareHandoff(desk.outstanding,desk.runs)
+    return buildChecklistRun(report,settings,repeatContext,prepared.history,'preview',previewDate,
+      desk.hasLedger ? prepared.state.items : undefined)
+  },[issued,report,settings,repeatContext,desk.runs,desk.outstanding,desk.hasLedger,previewDate])
+  const openRuns = desk.liveRuns.filter(run => !run.closed && !run.consumed)
   const activeGate = openRuns.length > 0 && gate?.report === report && gate?.settings === settings ? gate : null
   const emptyAfterDelete = !!emptyNotice && !desk.runs.length
   useEffect(() => {
@@ -54,7 +86,7 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     if (desk.runs.length) setEmptyNotice('')
     else deletedNotice.current?.focus()
   }, [emptyNotice, desk.runs.length])
-  useEffect(() => { onPaperRows(preview?.rows.length ?? 0) }, [preview, onPaperRows])
+  useEffect(() => { onPaperRows((preview?.rows.length ?? 0) + (preview?.inventoryChecks?.length ?? 0)) }, [preview, onPaperRows])
   useEffect(() => {
     if (openedFromLink.current && (desk.ready || desk.error) && window.location.hash === '#paper-checklists') {
       openedFromLink.current = false
@@ -118,7 +150,7 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     const id = attempt.current.id
     let printable: ChecklistRun | null = null
     let alreadySaved = false
-    const saved = await desk.transact(history => {
+    const saved = await desk.transact((history, state?:OutstandingState) => {
       const previous = history.find(run => run.id === id)
       if (previous) { printable = previous; alreadySaved = true; return null }
       const pending = history.filter(run => !run.closed && !run.consumed)
@@ -130,7 +162,8 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
           return null
         }
       }
-      const run = buildChecklistRun(report,settings,repeatContext,history,id,new Date().toISOString())
+      const prepared = state ? prepareHandoff(state,history) : undefined
+      const run = buildChecklistRun(report,settings,repeatContext,prepared?.history ?? history,id,new Date().toISOString(),prepared?.state.items)
       if (!run.rows.length) run.closed = true
       printable = run
       return startChecklistRun(history,run)
@@ -144,7 +177,7 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
       requestAnimationFrame(() => { if (!gateRef.current) showPanel(panelRef.current) })
     }
   }
-  useImperativeHandle(ref, () => ({print: () => { void createOrReprint() }, focusEntry}))
+  useImperativeHandle(ref, () => ({print: () => { void createOrReprint() }, focusEntry, openItems}))
   async function finishQueueAction(action: Promise<boolean>, notice: string) {
     const saved = await action
     if (saved) {
@@ -154,6 +187,19 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
     return saved
   }
   return <>
+    <div id="outstanding-items" className="no-print" ref={itemsRef} tabIndex={-1} hidden={!showItems}>
+      {desk.teamsNotice?.runId === '' && <p role="status" className="checklist-storage-error">{desk.teamsNotice.text}</p>}
+      {desk.ready && <OutstandingItems state={desk.outstanding} settings={settings} busy={desk.working || desk.conflicted}
+        error={desk.error} onSubmit={desk.submitItems} focusItem={focusItem} onRefresh={desk.reload}
+        onClose={() => { setShowItems(false); setFocusItem(undefined); focusEntry() }} />}
+    </div>
+    {review && <FinishReview state={desk.outstanding} busy={desk.working} error={desk.error}
+      proposals={review.proposals} onBack={() => setReview(undefined)}
+      onConfirm={async (changes,at) => {
+        const saved = await desk.finishChecklist(review.id,changes,at,review.results)
+        if (saved) setReview(undefined)
+        return saved
+      }} />}
     <section ref={panelRef} tabIndex={-1} className="checklist-workflow no-print" aria-label="Paper checklist workspace" id="paper-checklists">
       {emptyAfterDelete && <p ref={deletedNotice} tabIndex={-1} role="status">{emptyNotice}</p>}
       {activeGate && <div ref={gateRef} tabIndex={-1} className="checklist-gate" role="region" aria-label="Unfinished checklists">
@@ -165,12 +211,12 @@ export default function ChecklistWorkflow({ref, report, source, settings, repeat
         </div>
       </div>}
       {desk.error && <div className="checklist-storage-error" role="status"><strong>Shared checklist</strong><p>{desk.error}</p><button type="button" className="secondary-button" onClick={() => void desk.retry()}>{desk.conflicted?'Discard unsaved edits & load shared results':'Retry shared checklist'}</button></div>}
-      {desk.teamsNotice?.runId === selectedId && <div className="checklist-storage-error" role="status"><strong>Teams notification</strong><p>{desk.teamsNotice.text}</p></div>}
+      {selectedId && desk.teamsNotice?.runId === selectedId && <div className="checklist-storage-error" role="status"><strong>Teams notification</strong><p>{desk.teamsNotice.text}</p></div>}
       {!desk.ready && !desk.error && <p className="checklist-sync-status" role="status">Loading shared checklists…</p>}
-      {desk.ready && <ChecklistDesk runs={desk.runs} selectedId={selectedId} onSelect={setSelected}
+      {desk.ready && <ChecklistDesk runs={desk.liveRuns} rawRuns={desk.runs} outstanding={desk.outstanding.items} onOutstanding={openItems} selectedId={selectedId} onSelect={setSelected}
         nextRegularReady={!!report && !issued && !repeatContext?.handledFileNames.length}
         onNextRegular={() => { if (report && !issued && !repeatContext?.handledFileNames.length) void createOrReprint(); else onPrepare() }}
-        onUpdateResult={desk.updateResult} onNote={desk.updateNote} onFinish={desk.finishChecklist}
+        onUpdateResult={desk.updateResult} onNote={desk.updateNote} onFinish={requestFinish}
         onMarkRemainingFound={desk.markRemainingFound} onUndoBulkFound={desk.undoBulkFound}
         onMarkRemainingVerifyOut={desk.markRemainingVerifyOut} onUndoBulkVerifyOut={desk.undoBulkVerifyOut}
         onUndoNewest={run => finishQueueAction(desk.undoNewest(run), 'Newest report undone. No saved reports.')}

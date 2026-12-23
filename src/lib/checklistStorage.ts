@@ -1,7 +1,8 @@
+import type { ItemSubmission, OutstandingState } from './outstanding.mjs'
 import type { ChecklistRun } from './checklistTypes'
 
-type Manifest = { revision: number; entries: Array<{id: string; version: number}>; teamsNotice?: string }
-type Desk = {revision: number; runs: ChecklistRun[]; teamsNotice?: string}
+type Manifest = { replayed?:boolean; outstanding?: OutstandingState; revision: number; entries: Array<{id: string; version: number}>; teamsNotice?: string }
+type Desk = {outstanding?: OutstandingState; revision: number; runs: ChecklistRun[]; teamsNotice?: string}
 type CachedRun = { version: number; json: string; run: ChecklistRun }
 
 let seenRevision = -1
@@ -25,7 +26,7 @@ async function request<T>(path = '', payload?: string): Promise<T> {
   try {
     response = await fetch('/api/checklists' + path, {
       method:payload === undefined ? 'GET' : 'PUT', cache:'no-store', redirect:'error',
-      headers:payload === undefined ? undefined : {'Content-Type':'application/json'},
+      headers:{'x-restock-outstanding':'1', ...(payload === undefined ? {} : {'Content-Type':'application/json'})},
       body:payload, signal:AbortSignal.timeout(20000),
     })
   } catch {
@@ -58,7 +59,7 @@ async function loadSnapshot(): Promise<Desk> {
   if (seenRevision > manifest.revision) throw new DeskConflict()
   known = next
   seenRevision = manifest.revision
-  return {revision:manifest.revision, runs:manifest.entries.map(entry => next.get(entry.id)!.run)}
+  return {outstanding:manifest.outstanding, revision:manifest.revision, runs:manifest.entries.map(entry => next.get(entry.id)!.run)}
 }
 
 export async function loadDesk(): Promise<Desk> {
@@ -70,7 +71,7 @@ export async function loadDesk(): Promise<Desk> {
   }
 }
 
-export async function saveDesk(revision: number, runs: ChecklistRun[], finishRunId?: string): Promise<Desk> {
+export async function saveDesk(revision: number, runs: ChecklistRun[], finishRunId?: string, submission?: ItemSubmission): Promise<Desk> {
   if (seenRevision !== revision && !(seenRevision === -1 && revision === 0)) throw new DeskConflict()
   const next = new Map<string, CachedRun>()
   const changes: ChecklistRun[] = []
@@ -83,9 +84,10 @@ export async function saveDesk(revision: number, runs: ChecklistRun[], finishRun
       next.set(run.id, {version:revision + 1, json, run})
     }
   }
-  const manifest = await request<Manifest>('', JSON.stringify({revision, ids:runs.map(run => run.id), changes, finishRunId}))
+  const manifest = await request<Manifest>('', JSON.stringify({revision, ids:runs.map(run => run.id), changes, finishRunId, submission}))
+  if (manifest.replayed) return loadDesk()
   if (seenRevision > manifest.revision) throw new DeskConflict()
   seenRevision = manifest.revision
   known = next
-  return {revision:manifest.revision, runs, teamsNotice:manifest.teamsNotice}
+  return {outstanding:manifest.outstanding, revision:manifest.revision, runs, teamsNotice:manifest.teamsNotice}
 }

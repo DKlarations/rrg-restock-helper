@@ -22,10 +22,12 @@ export function prepareRestockTeams(run, finishedAt, webhookUrl, missDays) {
     return {receipt}
   }
   if (!payload) return null
-  if (!webhookUrl) return {receipt:{...receipt,status:'not-configured'}}
+  // The scheduled Teams worker uses the same frozen card without a legacy
+  // webhook. Keep the card even when the direct transport is unavailable.
+  if (!webhookUrl) return {payload,receipt:{...receipt,status:'not-configured'}}
   const endpoint = URL.parse(webhookUrl)
   if (endpoint?.protocol !== 'https:' || endpoint.username || endpoint.password) {
-    return {receipt:{...receipt,status:'invalid-url'}}
+    return {payload,receipt:{...receipt,status:'invalid-url'}}
   }
   return {receipt, endpoint, payload}
 }
