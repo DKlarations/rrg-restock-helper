@@ -24,9 +24,10 @@ const products = [
   { ...product, id: '9', name: 'HH Azul', hh: true, codes: ['hh'], sku: 'AZ-3' },
 ]
 
-function props() {
+function props(locations?: string[]) {
   const state = createInventory(products)
   const actor = { by: 'JD', device: 'tablet', at: Date.now() }
+  if (locations) replay(state, { type: 'locations', locations, ...actor, id: 'places' })
   replay(state, { type: 'stage', stage: 'Counting', ...actor, id: 'start' })
   replay(state, { type: 'join', ...actor, id: 'join' })
   const submit = vi.fn(async (action: Action) => {
@@ -86,6 +87,27 @@ it('accepts rapid distinct scans without a sync wait, blocks accidental repeats 
   expect(field().getAttribute('disabled')).toBeNull()
   expect(document.activeElement).toBe(field())
   await waitFor(() => expect(p.submit).toHaveBeenCalledTimes(3))
+})
+
+it('updates the latest scan color and message as counts change across locations and devices', async () => {
+  const p = props()
+  await p.submit({ type: 'scan', product: product.id, location: 'Upstairs', quantity: 1 })
+  const view = render(<Scanner {...p} />)
+  function checkResult(result: string, message: string) {
+    view.rerender(<Scanner {...p} />)
+    const latest = screen.getByRole('status', { name: 'Latest scan' })
+    expect(latest.classList.contains(result)).toBe(true)
+    expect(within(latest).getByText(message)).toBeTruthy()
+  }
+  const remote = { by: 'AB', device: 'laptop', at: Date.now() }
+  const downstairs = { product: product.id, location: 'Downstairs' }
+  checkResult('added', 'Added')
+  replay(p.state, { ...remote, ...downstairs, type: 'scan', id: 'other', quantity: 1 })
+  checkResult('reached', 'Expected count reached')
+  replay(p.state, { ...remote, type: 'edit', id: 'edit', target: 'other', previous: 1, quantity: 2 })
+  checkResult('over', '1 over expected')
+  replay(p.state, { ...remote, ...downstairs, type: 'correct', id: 'correction', previous: 2, quantity: 0 })
+  checkResult('added', 'Added')
 })
 
 it('changes only the last addition from 1 to 36, then undoes that full addition and leaves other staff counts intact', async () => {
@@ -162,6 +184,29 @@ it('guards Hidey Hole in both directions, including manual entry, and prevents s
   expect((screen.getByRole('button', { name: /Undo Last Scan/ }) as HTMLButtonElement).disabled).toBe(true)
 })
 
+it.each([
+  { change: 'removal', locations: ['Upstairs', 'Downstairs'] },
+  { change: 'rename', locations: ['Upstairs', 'Downstairs', 'Vault'] },
+])('allows offline Hidey Hole scans and manual counts after location $change', async ({ locations }) => {
+  const p = props(locations)
+  const last = locations[locations.length - 1]
+  const view = render(<Scanner {...p} online={false} />)
+  scan('hh')
+  await waitFor(() => expect(p.state.totals['9']).toBe(1))
+  view.rerender(<Scanner {...p} online={false} location={last} />)
+  scan('0123')
+  await waitFor(() => expect(p.state.totals['0007']).toBe(1))
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Azul' } })
+  fireEvent.click(screen.getByRole('button', { name: /AZ-3/ }))
+  await waitFor(() => expect(p.state.totals['9']).toBe(2))
+  expect(p.state.counts['9']).toEqual({ Upstairs: 1, [last]: 1 })
+  expect(p.state.counts['0007']).toEqual({ [last]: 1 })
+  const restored = createInventory(products)
+  p.state.events.forEach((event) => replay(restored, event))
+  expect(restored).toEqual(p.state)
+})
+
 it('keeps the first character after toolbar use and rechecks a newly learned code before associating it', async () => {
   const p = props()
   const view = render(
@@ -222,7 +267,7 @@ it('restores safe defaults for invalid preferences and tolerates audio being blo
   prefs.sounds.offline.volume = 999
   saveScannerPreferences(prefs)
   expect(scannerPreferences().duplicateMs).toBe(50)
-  expect(scannerPreferences().sounds.offline.volume).toBe(65)
+  expect(scannerPreferences().sounds.offline.volume).toBe(90)
   vi.stubGlobal(
     'AudioContext',
     class {

@@ -362,7 +362,7 @@ export class InventoryClient {
         if (this.outbox.length) throw new Error('Wait until all pending scans sync.')
         if (
           this.epoch !== epoch ||
-          (this.revision !== revision && ['approve', 'correct', 'edit', 'stage', 'retire'].includes(action.type))
+          (this.revision !== revision && ['approve', 'correct', 'edit', 'stage', 'retire', 'locations'].includes(action.type))
         )
           throw new Error('The count changed. Review the latest totals and try again.')
         const event = this.event(action)

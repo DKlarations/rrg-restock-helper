@@ -1,4 +1,5 @@
 import ExcelJS, { type Row, type Worksheet } from 'exceljs'
+import { hideyHoleLocation } from './model.mjs'
 import { centralTime, changes, summarize } from './reports'
 import type { CountRow, InvEvent, InventoryState } from './types'
 
@@ -199,6 +200,7 @@ export function inventoryWorkbook(rows: CountRow[], state: InventoryState, pract
     'barcode corrections',
     'history',
   ])
+  const separate = hideyHoleLocation(state.locations)
   const locations = state.locations.map((location) => ({
     location,
     page: sheet(
@@ -238,7 +240,7 @@ export function inventoryWorkbook(rows: CountRow[], state: InventoryState, pract
     if (p.expected === 0 && total > 0) unexpected.addRow(row)
     for (const { location, page } of locations) {
       const here = counts[location] ?? 0
-      if (here > 0 || (location === 'Hidey Hole' && p.hh)) {
+      if (here > 0 || (location === separate && p.hh)) {
         page.addRow([p.id, p.name, p.category, here, total, p.expected, p.sku])
       }
     }

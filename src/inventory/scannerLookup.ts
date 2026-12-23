@@ -1,4 +1,5 @@
 import { codeIndex, literal } from './catalog'
+import { countingLocations } from './model.mjs'
 import type { InventoryState, Product, Scan } from './types'
 
 export function scannerIndex(products: Product[], aliases: InventoryState['aliases']) {
@@ -27,11 +28,13 @@ export function recentScans(state: InventoryState, initials: string, device: str
   return scans
 }
 
-export function locationWarning(product: Product, location: string) {
-  if (!location) return 'Choose a location before counting.'
-  if (product.hh && location !== 'Hidey Hole') return 'Switch to Hidey Hole to count this item.'
-  if (!product.hh && location === 'Hidey Hole') return 'Choose a location outside Hidey Hole to count this item.'
-  return ''
+export function locationWarning(product: Product, location: string, locations: string[]) {
+  if (!locations.includes(location)) return 'Choose a location before counting.'
+  const valid = countingLocations(locations, product)
+  if (valid.includes(location)) return ''
+  return product.hh
+    ? 'Switch to ' + valid[0] + ' to count this item.'
+    : 'Choose a location outside ' + location + ' to count this item.'
 }
 
 export function countCue(total: number, expected: number) {

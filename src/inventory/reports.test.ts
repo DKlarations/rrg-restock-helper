@@ -9,7 +9,7 @@ import { countRows } from './review'
 import type { Product } from './types'
 
 const now = new Date('2026-11-13T00:30:00Z')
-function fixture() {
+function fixture(heldLocation = 'Hidey Hole') {
   const labels = ['A, "B"', 'A, "B"', 'Missing', 'Negative', 'Found negative', 'Unexpected', 'Short', '[HH] Held']
   const products: Product[] = [3, 0, 1, -2, -1, 0, 5, 2].map((expected, i) => ({
     id: '00' + i,
@@ -24,6 +24,7 @@ function fixture() {
     reserved: 1,
   }))
   const state = createInventory(products)
+  state.locations = ['Upstairs', 'Downstairs', heldLocation]
   const base = { at: now.getTime(), by: 'JD', device: 'tablet' }
   replay(state, {
     ...base,
@@ -42,7 +43,7 @@ function fixture() {
       type: 'scan',
       id,
       product: id,
-      location: id === '007' ? 'Hidey Hole' : 'Downstairs',
+      location: id === '007' ? heldLocation : 'Downstairs',
       quantity: id === '007' || id === '005' ? 2 : 1,
     })
   }
@@ -157,6 +158,17 @@ describe('inventory reporting', () => {
     expect(new Set(names).size).toBe(names.length)
     expect(names.every((name) => name.length <= 31)).toBe(true)
     expect(names).toContain('summary (2)')
+  })
+
+  it('exports Hidey Hole stock by its actual counting location when there is no dedicated location', () => {
+    const { state, rows } = fixture('Stockroom')
+    const book = inventoryWorkbook(rows, state, false, now)
+    expect(book.getWorksheet('Hidey Hole')).toBeUndefined()
+    expect(book.getWorksheet('Stockroom')!.getCell('A3').value).toBe('007')
+    expect(book.getWorksheet('Stockroom')!.getCell('D3').value).toBe(2)
+    expect(Papa.parse<string[]>(snapshotCsv(rows, state, false)).data).toContainEqual([
+      '007', 'Board Games ->A ->Games', '[HH] Held', '2',
+    ])
   })
 
   it('generates one letter-size management summary for in-progress counts', () => {

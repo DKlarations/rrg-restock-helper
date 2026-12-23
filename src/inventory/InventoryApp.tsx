@@ -17,7 +17,7 @@ import { InventoryClient, login, message, type Auth } from './client'
 import { stages } from './model.mjs'
 import { registerOffline } from './offline'
 import { prepareScannerAudio } from './audio'
-import { Activity, Areas } from './Activity'
+import { Activity } from './Activity'
 import { Management } from './Management'
 import { productivity } from './review'
 import { Scanner, Settings } from './Scanner'
@@ -152,7 +152,6 @@ function Desk({ client: c, enter, exit }: { client: InventoryClient } & SessionA
   const tabs = [
     ...(counting ? ['Scan inventory'] : []),
     'My activity',
-    ...(counting ? ['Areas'] : []),
     'Settings',
     ...(manager ? ['Management'] : []),
   ]
@@ -233,7 +232,7 @@ function Desk({ client: c, enter, exit }: { client: InventoryClient } & SessionA
           </button>
         </div>
       </div>
-      <SlidingTabs value={tab} className="inv-tabs" role="group" aria-label="Inventory tools">
+      <SlidingTabs value={tab} className="inv-tabs inv-tools" role="group" aria-label="Inventory tools">
         {tabs.map((name) => (
           <button key={name} data-motion-tab={name} aria-pressed={tab === name} onClick={() => choose(name)}>
             {name}
@@ -320,11 +319,13 @@ function Desk({ client: c, enter, exit }: { client: InventoryClient } & SessionA
           ) : active && !c.conflict ? (
             <Scanner {...props} />
           ) : (
-            <section className="inv-panel inv-row spread">
-              <div>
-                <h2>Ready to scan</h2>
+            <section className={'inv-panel inv-row spread' + (props.location ? '' : ' inv-await-location')}>
+              <div role="status">
+                <h2>{props.location ? 'Ready to scan' : 'Location required'}</h2>
                 <span className="inv-muted">
-                  Choose your location and join the count. Finish this device before reconciliation.
+                  {props.location
+                    ? 'Finish this device before reconciliation.'
+                    : 'Choose a location above before scanning.'}
                 </span>
               </div>
               <button
@@ -358,7 +359,6 @@ function Desk({ client: c, enter, exit }: { client: InventoryClient } & SessionA
           <Activity client={c} by={initials} />
         </section>
       )}
-      {tab === 'Areas' && <Areas client={c} />}
       {tab === 'Management' && manager && <Management client={c} />}
     </>
   )

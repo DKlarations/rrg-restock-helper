@@ -1,8 +1,11 @@
 import { useMemo, useState } from 'react'
-import { Check, Pencil, UserRound, X } from 'lucide-react'
+import { Pencil, Undo2, X } from 'lucide-react'
 import { AnimatedCheckbox } from '@rrg/ui-motion'
 import { historyOf, localTime, productivity } from './review'
 import type { InventoryClient } from './client'
+import type { InventoryState } from './types'
+
+type ActivityClient = Pick<InventoryClient, 'state' | 'auth' | 'devices' | 'busy' | 'submit'>
 
 export function Activity({
   client: c,
@@ -10,7 +13,7 @@ export function Activity({
   product,
   device,
 }: {
-  client: InventoryClient
+  client: ActivityClient
   by?: string
   product?: string
   device?: string
@@ -56,11 +59,20 @@ export function Activity({
                 {scan?.code ? ' · ' + scan.code : ''}
               </small>
             </div>
-            <strong>
-              {original ? '+' : 'previous' in event ? event.previous + ' → ' : ''}
-              {quantity}
-              {original && quantity !== s.quantities[event.id] && <small>Now {s.quantities[event.id]}</small>}
-            </strong>
+            {event.type === 'edit' && quantity === 0 ? (
+              <strong className="inv-undo">
+                <Undo2 size={17} aria-hidden="true" />
+                {event.previous
+                  ? 'Undid ' + event.previous.toLocaleString() + (event.previous === 1 ? ' unit' : ' units')
+                  : 'Scan undone'}
+              </strong>
+            ) : (
+              <strong>
+                {original ? '+' : 'previous' in event && event.previous !== undefined ? event.previous + ' → ' : ''}
+                {quantity}
+                {original && quantity !== s.quantities[event.id] && <small>Now {s.quantities[event.id]}</small>}
+              </strong>
+            )}
             {original &&
               s.stage === 'Counting' &&
               (c.auth.manager || (event.by === c.auth.initials && s.devices[c.auth.device]?.status === 'active')) &&
@@ -107,15 +119,39 @@ export function Activity({
   )
 }
 
-function Retire({ client: c, device, cancel }: { client: InventoryClient; device: string; cancel: () => void }) {
+// Keep the original join order, including finished or retired devices, so
+// reconnecting or changing status never renumbers an employee's other devices.
+function deviceLabels(devices: InventoryState['devices']) {
+  const groups = new Map<string, string[]>()
+  for (const [id, { by }] of Object.entries(devices)) {
+    const ids = groups.get(by)
+    if (ids) ids.push(id)
+    else groups.set(by, [id])
+  }
+  const labels = new Map<string, string>()
+  for (const [by, ids] of groups) {
+    ids.forEach((id, i) => labels.set(id, ids.length === 1 ? by : by + ' · Device ' + (i + 1)))
+  }
+  return labels
+}
+
+function Retire({
+  client: c,
+  device,
+  label,
+  cancel,
+}: {
+  client: ActivityClient
+  device: string
+  label: string
+  cancel: () => void
+}) {
   const [reviewed, review] = useState(false)
   const d = c.state.devices[device]
   if (!d) return null
   return (
     <section className="inv-warning">
-      <h3>
-        Retire {d.by} · {device.slice(0, 8)}?
-      </h3>
+      <h3>Retire {label}?</h3>
       <p>
         Only retire a permanently unavailable device. Any scans it has yet to send will be lost. Review the last
         synchronized activity and recount the affected stock first.
@@ -130,7 +166,7 @@ function Retire({ client: c, device, cancel }: { client: InventoryClient; device
         }}
       >
         <label>
-          Areas recounted and results
+          What you recounted and found
           <input name="note" required maxLength={500} placeholder="Record the recovered count or correction" />
         </label>
         <label className="inv-row">
@@ -150,18 +186,20 @@ function Retire({ client: c, device, cancel }: { client: InventoryClient; device
   )
 }
 
-export function Employees({ client: c, onFilter }: { client: InventoryClient; onFilter: (by: string) => void }) {
+export function Employees({ client: c, onFilter }: { client: ActivityClient; onFilter: (by: string) => void }) {
   const s = c.state
   const [person, select] = useState('')
   const [target, retire] = useState('')
   const stats = useMemo(() => productivity(s), [s])
+  const labels = deviceLabels(s.devices)
+  const targetLabel = labels.get(target)
   return (
     <div className="inv-stack">
       <div className="inv-table">
         <table>
           <thead>
             <tr>
-              {['Employee · Device', 'Last location', 'Units', 'Products', 'Last scan', 'Status', 'Pending', ''].map(
+              {['Employee', 'Last location', 'Units', 'Products', 'Last scan', 'Status', 'Pending', ''].map(
                 (col) => (
                   <th key={col}>{col}</th>
                 ),
@@ -170,6 +208,7 @@ export function Employees({ client: c, onFilter }: { client: InventoryClient; on
           </thead>
           <tbody>
             {Object.entries(s.devices).map(([id, d]) => {
+              const label = labels.get(id)
               const p = c.devices.find((r) => r.device === id)
               const row = stats.get(d.by)
               const status =
@@ -184,7 +223,7 @@ export function Employees({ client: c, onFilter }: { client: InventoryClient; on
                 <tr key={id}>
                   <td>
                     <button className="inv-link" onClick={() => select(d.by)}>
-                      {d.by} · {id.slice(0, 8)}
+                      {label}
                     </button>
                   </td>
                   <td>{row?.location || '—'}</td>
@@ -195,7 +234,7 @@ export function Employees({ client: c, onFilter }: { client: InventoryClient; on
                   <td>{p?.pending ?? '—'}</td>
                   <td>
                     {d.status === 'active' && id !== c.auth.device && (
-                      <button className="inv-btn" onClick={() => retire(id)}>
+                      <button className="inv-btn" aria-label={'Retire… ' + label} onClick={() => retire(id)}>
                         Retire…
                       </button>
                     )}
@@ -208,7 +247,7 @@ export function Employees({ client: c, onFilter }: { client: InventoryClient; on
       </div>
       <small>Totals include all devices for each employee. Pending counts reflect the last connection.</small>
       {!Object.keys(s.devices).length && <p>No one has started counting yet.</p>}
-      {target && <Retire key={target} client={c} device={target} cancel={() => retire('')} />}
+      {targetLabel && <Retire key={target} client={c} device={target} label={targetLabel} cancel={() => retire('')} />}
       {person && (
         <>
           <div className="inv-row">
@@ -224,61 +263,5 @@ export function Employees({ client: c, onFilter }: { client: InventoryClient; on
         </>
       )}
     </div>
-  )
-}
-
-export function Areas({ client: c }: { client: InventoryClient }) {
-  const s = c.state
-  const active = s.devices[c.auth.device]?.status === 'active' && s.stage === 'Counting'
-  return (
-    <section className="inv-panel">
-      <h2>Counting areas</h2>
-      <p className="inv-muted">Optional shelf assignments. Scans still use your selected location.</p>
-      {active && (
-        <form
-          className="inv-row"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            const form = e.currentTarget
-            const name = String(new FormData(form).get('area')).trim()
-            if (await c.submit({ type: 'area', name, status: 'Claimed' })) form.reset()
-          }}
-        >
-          <input required maxLength={64} name="area" placeholder="Area or shelf name" />
-          <button className="inv-btn primary">Claim area</button>
-        </form>
-      )}
-      {Object.entries(s.areas).map(([name, r]) => (
-        <div className="inv-row spread inv-logline" key={name}>
-          <strong>{name}</strong>
-          <span>
-            {r.status}
-            {r.status !== 'Available' && ' · ' + r.by}
-          </span>
-          {active && (c.auth.manager || r.by === c.auth.initials || r.status === 'Available') && (
-            <div className="inv-row">
-              {r.status === 'Available' ? (
-                <button className="inv-btn" onClick={() => c.submit({ type: 'area', name, status: 'Claimed' })}>
-                  <UserRound />
-                  Claim
-                </button>
-              ) : (
-                <>
-                  <button className="inv-btn" onClick={() => c.submit({ type: 'area', name, status: 'Available' })}>
-                    Release
-                  </button>
-                  {r.status !== 'Complete' && (
-                    <button className="inv-btn" onClick={() => c.submit({ type: 'area', name, status: 'Complete' })}>
-                      <Check />
-                      Complete
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-        </div>
-      ))}
-    </section>
   )
 }

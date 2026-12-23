@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SlidingTabs, TextStateSwap } from '@rrg/ui-motion'
-import { ArrowRight, CheckCircle2, ChevronLeft, Download, Lock, ShieldAlert, X } from 'lucide-react'
-import { blockers, stages } from './model.mjs'
+import { ArrowRight, CheckCircle2, ChevronLeft, Download, Lock, Pencil, ShieldAlert, X } from 'lucide-react'
+import { blockers, hideyHoleLocation, stages } from './model.mjs'
 import { Employees } from './Activity'
 import { Review } from './ReviewPanel'
 import { Setup } from './Setup'
@@ -170,27 +170,82 @@ function Dashboard({ rows, client: c }: { rows: CountRow[]; client: InventoryCli
 function Locations({ client: c }: { client: InventoryClient }) {
   const s = c.state
   const [name, change] = useState('')
+  const [editing, edit] = useState('')
+  const separate = hideyHoleLocation(s.locations)
+  const used = useMemo(() => {
+    const names = new Set<string>()
+    for (const event of s.events) if ('location' in event) names.add(event.location)
+    return names
+  }, [s])
+  const disabled = c.busy || !c.online
   return (
     <section className="inv-panel">
       <h2>Counting locations</h2>
       <div className="inv-row">
-        {s.locations.map((l) => (
-          <span className="inv-chip" key={l}>
-            {l}
-            {l !== 'Hidey Hole' &&
-              s.locations.length > 2 &&
-              !s.events.some((e) => 'location' in e && e.location === l) && (
-                <button
-                  className="inv-link"
-                  aria-label={'Remove ' + l}
-                  onClick={() => c.submit({ type: 'locations', locations: s.locations.filter((x) => x !== l) })}
-                >
-                  <X />
-                </button>
+        {s.locations.map((l) =>
+          editing === l ? (
+            <form
+              key={l}
+              className="inv-row"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') edit('')
+              }}
+              onSubmit={async (e) => {
+                e.preventDefault()
+                const next = String(new FormData(e.currentTarget).get('location')).trim()
+                const locations = s.locations.map((x) => (x === l ? next : x))
+                if (next === l || (await c.submit({ type: 'locations', locations }))) edit('')
+              }}
+            >
+              <input
+                autoFocus
+                aria-label={'New name for ' + l}
+                name="location"
+                required
+                maxLength={40}
+                defaultValue={l}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <button className="inv-btn primary" disabled={disabled}>
+                Save name
+              </button>
+              <button type="button" className="inv-btn" onClick={() => edit('')}>
+                Cancel
+              </button>
+            </form>
+          ) : (
+            <span className="inv-chip" key={l}>
+              {l}
+              {used.has(l) ? (
+                <Lock aria-label="Has count history" />
+              ) : (
+                <>
+                  <button className="inv-link" aria-label={'Rename ' + l} disabled={disabled} onClick={() => edit(l)}>
+                    <Pencil />
+                  </button>
+                  {s.locations.length > 1 && (s.locations.length > 2 || !separate || l === separate) && (
+                    <button
+                      className="inv-link"
+                      aria-label={'Remove ' + l}
+                      disabled={disabled}
+                      onClick={() => c.submit({ type: 'locations', locations: s.locations.filter((x) => x !== l) })}
+                    >
+                      <X />
+                    </button>
+                  )}
+                </>
               )}
-          </span>
-        ))}
+            </span>
+          ),
+        )}
       </div>
+      <small>
+        {separate
+          ? 'Count Hidey Hole products only in ' + separate + '.'
+          : 'All products can be counted at any location.'}
+        {separate && !used.has(separate) && ' Rename or remove that location to count them anywhere.'}
+      </small>
+      {used.size > 0 && <small>Locations with count history keep their original names.</small>}
       <form
         className="inv-row inv-actions"
         onSubmit={async (e) => {
@@ -205,7 +260,7 @@ function Locations({ client: c }: { client: InventoryClient }) {
           onChange={(e) => change(e.target.value)}
           required
         />
-        <button className="inv-btn" disabled={c.busy}>
+        <button className="inv-btn" disabled={disabled}>
           Add location
         </button>
       </form>

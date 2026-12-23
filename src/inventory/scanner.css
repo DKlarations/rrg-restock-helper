@@ -172,7 +172,12 @@
   font-size: 0.8rem;
   font-weight: 450;
 }
-.inventory .scan-latest {
+.inventory .scan-latest.added {
+  color: var(--accent);
+  background: #142e49;
+  border-color: #4aa4df;
+}
+.inventory .scan-latest.reached {
   color: #8cf1bb;
   background: #102f2c;
   border-color: #278863;

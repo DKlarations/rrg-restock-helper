@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyEvent, blockers, createInventory, replay } from './model.mjs'
+import { applyEvent, blockers, countingLocations, createInventory, replay } from './model.mjs'
 import { countRows, historyOf, productivity } from './review'
 import type { Action, InvEvent, Product } from './types'
 
@@ -15,7 +15,7 @@ const ordinary: Product = {
   hh: false,
   codes: ['012'],
 }
-const fixture = () => {
+const fixture = (locations?: string[]) => {
   const products = [
     ordinary,
     { ...ordinary, id: '11', hh: true, expected: 0 },
@@ -27,6 +27,7 @@ const fixture = () => {
     applyEvent(s, e, by === 'DK')
     return e.id
   }
+  if (locations) send({ type: 'locations', locations })
   send({ type: 'stage', stage: 'Counting' })
   send({ type: 'join' }, 'DH')
   return { s, products, send }
@@ -55,6 +56,9 @@ describe('inventory count rules', () => {
     const { s, send } = fixture()
     expect(() => send({ ...item, product: '11' }, 'DH')).toThrow()
     expect(() => send({ ...item, location: 'Hidey Hole' }, 'DH')).toThrow()
+    const correction = { type: 'correct', previous: 0, quantity: 1 } as const
+    expect(() => send({ ...correction, product: '11', location: 'Upstairs' })).toThrow(/correct location/)
+    expect(() => send({ ...correction, product: '10', location: 'Hidey Hole' })).toThrow(/correct location/)
     send({ ...item, product: '11', location: 'Hidey Hole', code: 'QR-2', learn: true }, 'DH')
     expect(s.aliases['QR-2']).toEqual(['11'])
     expect(countRows(s)[1].status).toBe('Unexpected')
@@ -63,6 +67,54 @@ describe('inventory count rules', () => {
     expect(() => send({ type: 'locations', locations: ['Back', 'Front'] })).toThrow()
     send({ type: 'locations', locations: ['Hidey Hole', 'Front'] })
     expect(s.totals['11']).toBe(1)
+  })
+  it('recognizes a dedicated location regardless of case and requires an ordinary location', () => {
+    expect(() => fixture(['HIDEY HOLE'])).toThrow(/outside Hidey Hole/)
+    const { s, send, products } = fixture(['Upstairs', 'Hidey hole'])
+    expect(countingLocations(s.locations, products[0])).toEqual(['Upstairs'])
+    expect(countingLocations(s.locations, products[1])).toEqual(['Hidey hole'])
+    expect(() => send({ ...item, product: '11' }, 'DH')).toThrow(/correct location/)
+    expect(() => send({ ...item, location: 'Hidey hole' }, 'DH')).toThrow(/correct location/)
+    send({ ...item, product: '11', location: 'Hidey hole' }, 'DH')
+    expect(s.totals['11']).toBe(1)
+  })
+  it.each([
+    { change: 'removal', locations: ['Upstairs', 'Downstairs'] },
+    { change: 'rename', locations: ['Upstairs', 'Downstairs', 'Back room'] },
+  ])('replays mixed stock, edits and corrections after Hidey Hole $change', ({ locations }) => {
+    const { s, send, products } = fixture(locations)
+    const last = locations[locations.length - 1]
+    expect(countingLocations(s.locations, products[0])).toEqual(locations)
+    expect(countingLocations(s.locations, products[1])).toEqual(locations)
+    expect(() => send({ ...item, product: '11', location: 'Hidey Hole' }, 'DH')).toThrow(/valid product and location/)
+    send(item, 'DH')
+    const scan = send({ ...item, product: '11' }, 'DH')
+    send({ type: 'edit', target: scan, previous: 1, quantity: 2 }, 'DH')
+    send({ ...item, product: '11', quantity: 3, location: last }, 'DH')
+    send({ type: 'finish' }, 'DH')
+    send({ type: 'stage', stage: 'Reconciliation' })
+    send({ type: 'correct', product: '11', previous: 3, quantity: 5, location: last })
+    const restored = createInventory(products)
+    s.events.forEach((e) => replay(restored, e))
+    expect(restored).toEqual(s)
+    expect(restored.totals['10']).toBe(1)
+    expect(countRows(restored)[1]).toMatchObject({
+      total: 7,
+      counts: { Upstairs: 2, [last]: 5 },
+      status: 'Unexpected',
+    })
+  })
+  it.each([0, 4])('protects shared Hidey Hole history after a correction to %i', (quantity) => {
+    const { s, send } = fixture(['Upstairs'])
+    send({ ...item, product: '11' }, 'DH')
+    send({ type: 'correct', product: '11', previous: 1, quantity, location: 'Upstairs' })
+    send({ type: 'finish' }, 'DH')
+    send({ type: 'stage', stage: 'Setup' })
+    expect(() => send({ type: 'locations', locations: ['Front'] })).toThrow(/count history/)
+    expect(() => send({ type: 'locations', locations: ['Upstairs', 'Hidey Hole'] })).toThrow(/counted elsewhere/)
+    expect(s.locations).toEqual(['Upstairs'])
+    send({ type: 'locations', locations: ['Upstairs', 'Front'] })
+    expect(s.counts['11']).toEqual({ Upstairs: quantity })
   })
   it('requires a recount record before retiring a missing device and refuses late scans', () => {
     const { s, send } = fixture()

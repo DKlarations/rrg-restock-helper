@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { AnimatedCheckbox } from '@rrg/ui-motion'
 import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Activity } from './Activity'
+import { countingLocations } from './model.mjs'
 import { money } from './review'
 import { summarize } from './reports'
 import type { InventoryClient } from './client'
@@ -9,7 +10,8 @@ import type { CountRow } from './types'
 
 function Details({ row: r, client: c, close }: { row: CountRow; client: InventoryClient; close: () => void }) {
   const p = r.product
-  const [location, setLocation] = useState(p.hh ? 'Hidey Hole' : c.state.locations.find((l) => l !== 'Hidey Hole')!)
+  const locations = countingLocations(c.state.locations, p)
+  const [location, setLocation] = useState(locations[0])
   const previous = r.counts[location] ?? 0
   const [correction, setCorrection] = useState<{ value: number; previous: number }>()
   return (
@@ -26,20 +28,18 @@ function Details({ row: r, client: c, close }: { row: CountRow; client: Inventor
         {money(p.price)}
       </span>
       <div className="inv-row">
-        {c.state.locations
-          .filter((l) => (l === 'Hidey Hole') === p.hh)
-          .map((l) => (
-            <button
-              key={l}
-              className={'inv-btn' + (l === location ? ' primary' : '')}
-              onClick={() => {
-                setLocation(l)
-                setCorrection(undefined)
-              }}
-            >
-              {l} · {r.counts[l] ?? 0}
-            </button>
-          ))}
+        {locations.map((l) => (
+          <button
+            key={l}
+            className={'inv-btn' + (l === location ? ' primary' : '')}
+            onClick={() => {
+              setLocation(l)
+              setCorrection(undefined)
+            }}
+          >
+            {l} · {r.counts[l] ?? 0}
+          </button>
+        ))}
       </div>
       {['Counting', 'Reconciliation'].includes(c.state.stage) && (
         <form

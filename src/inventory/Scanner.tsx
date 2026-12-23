@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatedCheckbox, PanelReveal, TextStateSwap } from '@rrg/ui-motion'
 import { AlertTriangle, Check, Edit3, ScanBarcode, Search, Undo2, Volume2, X } from 'lucide-react'
 import { literal, lookup } from './catalog'
+import { countingLocations } from './model.mjs'
 import { cueKeys, cueLabel, maxDuplicateMs, playCue, prepareScannerAudio, saveScannerPreferences, scannerPreferences } from './audio'
 import { countCue, locationWarning, recentScans, scannerIndex } from './scannerLookup'
 import type { Product, Scan, ScannerProps } from './types'
@@ -123,12 +124,14 @@ function ProductPicker({
   picker,
   products,
   location,
+  locations,
   choose,
   cancel,
 }: {
   picker: Picker
   products: Product[]
   location: string
+  locations: string[]
   choose: (p: Product) => void
   cancel: () => void
 }) {
@@ -196,7 +199,7 @@ function ProductPicker({
       {!results.length && query.trim() && <p role="status">No matching products.</p>}
       <div className="scan-results">
         {results.slice(0, limit).map((product) => {
-          const warning = locationWarning(product, location)
+          const warning = locationWarning(product, location, locations)
           return (
             <button
               key={product.id}
@@ -280,13 +283,14 @@ function LatestScan({ product, scan, state }: { product: Product; scan: Scan; st
   const total = state.totals[product.id] ?? 0
   const remaining = product.expected - total
   const counts = state.counts[product.id] ?? {}
+  const result = countCue(total, product.expected)
   const status =
-    remaining < 0 ? Math.abs(remaining) + ' over expected' : remaining === 0 ? 'Expected count reached' : 'Added'
+    result === 'over' ? Math.abs(remaining) + ' over expected' : result === 'reached' ? 'Expected count reached' : 'Added'
   return (
-    <section className={'scan-latest ' + (remaining < 0 ? 'over' : '')} aria-label="Latest scan" role="status">
+    <section className={'scan-latest ' + result} aria-label="Latest scan" role="status">
       <div className="scan-bar">
         <strong>
-          {remaining < 0 ? <AlertTriangle size={19} /> : <Check size={19} />}
+          {result === 'over' ? <AlertTriangle size={19} /> : <Check size={19} />}
           <TextStateSwap>{status}</TextStateSwap>
         </strong>
         <span>
@@ -312,14 +316,12 @@ function LatestScan({ product, scan, state }: { product: Product; scan: Scan; st
         </div>
       </dl>
       <dl className="scan-locations">
-        {state.locations
-          .filter((loc) => (loc === 'Hidey Hole') === product.hh)
-          .map((loc) => (
-            <div key={loc}>
-              <dt>{loc}</dt>
-              <dd>{counts[loc] ?? 0}</dd>
-            </div>
-          ))}
+        {countingLocations(state.locations, product).map((loc) => (
+          <div key={loc}>
+            <dt>{loc}</dt>
+            <dd>{counts[loc] ?? 0}</dd>
+          </div>
+        ))}
       </dl>
     </section>
   )
@@ -372,7 +374,7 @@ export function Scanner({ state, products, device, initials, location, submit, o
   }
 
   async function add(product: Product, code: string, learn = false) {
-    const warning = locationWarning(product, location)
+    const warning = locationWarning(product, location, state.locations)
     if (warning || !canScan) {
       setMessage(product.name + ' · ' + warning)
       playCue(prefs, 'shared')
@@ -450,6 +452,7 @@ export function Scanner({ state, products, device, initials, location, submit, o
             picker={picker}
             products={products}
             location={location}
+            locations={state.locations}
             cancel={cancel}
             choose={(product) => void add(product, picker.code, !!picker.code && !picker.matches.length)}
           />
@@ -465,7 +468,7 @@ export function Scanner({ state, products, device, initials, location, submit, o
           <div className="scan-controls">
             <CodeField key={location} onRead={read} disabled={!canScan} />
             <button
-              className="inv-btn"
+              className="inv-btn primary"
               type="button"
               disabled={!canScan}
               onClick={() => {
@@ -477,7 +480,7 @@ export function Scanner({ state, products, device, initials, location, submit, o
             </button>
           </div>
         )}
-        {!location && <p className="scan-notice">Choose a location to start scanning.</p>}
+        {!location && <p className="scan-notice" role="status">Choose a location above before scanning.</p>}
         {message && (
           <p className="scan-notice" role="status">
             <TextStateSwap>{message}</TextStateSwap>

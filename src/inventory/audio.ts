@@ -19,6 +19,8 @@ export const cueLabel = (cue: Cue) => cues[cue].label
 type Sound = { enabled: boolean; volume: number }
 export type ScannerPreferences = { duplicateMs: number; masterVolume: number; sounds: Record<Cue, Sound> }
 const key = 'rrg-inventory-scanner-v1'
+const defaultCueVolume = 90
+const previousCueVolume = 65
 export const maxDuplicateMs = 2000
 
 function percentage(value: number | undefined, fallback: number) {
@@ -26,7 +28,7 @@ function percentage(value: number | undefined, fallback: number) {
 }
 
 export function scannerPreferences(): ScannerPreferences {
-  let saved: Partial<ScannerPreferences> = {}
+  let saved: Partial<ScannerPreferences> & { volumeVersion?: number } = {}
   try {
     saved = JSON.parse(localStorage.getItem(key) ?? '{}') ?? {}
   } catch {
@@ -36,9 +38,12 @@ export function scannerPreferences(): ScannerPreferences {
   const sounds = {} as Record<Cue, Sound>
   for (const cue of cueKeys) {
     const sound = saved.sounds?.[cue]
+    // Old saves included every default slider, even when only the duplicate window changed.
+    // Mark new saves so a deliberate choice of 65% stays at 65% on later reads.
+    const legacyDefault = saved.volumeVersion === undefined && sound?.volume === previousCueVolume
     sounds[cue] = {
       enabled: sound?.enabled !== false,
-      volume: percentage(sound?.volume, 65),
+      volume: legacyDefault ? defaultCueVolume : percentage(sound?.volume, defaultCueVolume),
     }
   }
   return {
@@ -51,7 +56,7 @@ export function scannerPreferences(): ScannerPreferences {
 
 export function saveScannerPreferences(value: ScannerPreferences) {
   try {
-    localStorage.setItem(key, JSON.stringify(value))
+    localStorage.setItem(key, JSON.stringify({ ...value, volumeVersion: 2 }))
     return true
   } catch {
     return false

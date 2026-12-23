@@ -30,6 +30,12 @@ const label = (s, max = 64) =>
   !/\p{Cc}/u.test(s) &&
   !Object.hasOwn(Object.prototype, s)
 export const missing = (p, n) => p.expected > 0 && n === 0
+export const hideyHoleLocation = (locations) => locations.find((name) => name.toLowerCase() === 'hidey hole')
+export function countingLocations(locations, product) {
+  const separate = hideyHoleLocation(locations)
+  if (!separate) return locations
+  return product.hh ? [separate] : locations.filter((name) => name !== separate)
+}
 export function blockers(s) {
   const open = Object.values(s.devices).filter((d) => d.status === 'active').length
   let discrepancies = 0,
@@ -53,7 +59,7 @@ export function validateEvent(s, e, manager) {
   const loc = e.location
   const requireLocation = () => {
     check(p && s.locations.includes(loc), 'Choose a valid product and location.')
-    check(p.hh === (loc === 'Hidey Hole'), 'Switch to the correct location for this product.')
+    check(countingLocations(s.locations, p).includes(loc), 'Switch to the correct location for this product.')
   }
   if (!['scan', 'edit', 'area', 'join', 'finish'].includes(e.type)) check(manager, 'Management access required.')
   switch (e.type) {
@@ -71,19 +77,29 @@ export function validateEvent(s, e, manager) {
       }
       break
     }
-    case 'locations':
+    case 'locations': {
       check(
         s.stage === 'Setup' &&
           Array.isArray(e.locations) &&
+          e.locations.length > 0 &&
           e.locations.length <= 30 &&
           e.locations.every((l) => label(l, 40)) &&
-          !s.events.some((x) => 'location' in x && !e.locations.includes(x.location)) &&
-          e.locations.includes('Hidey Hole') &&
-          e.locations.length >= 2 &&
           new Set(e.locations.map((l) => l.toLowerCase())).size === e.locations.length,
-        'Use distinct locations and keep Hidey Hole separate.',
+        'Use 1 to 30 distinct location names during setup.',
+      )
+      const separate = hideyHoleLocation(e.locations)
+      check(!separate || e.locations.length > 1, 'Keep a location for products outside Hidey Hole.')
+      check(
+        !s.events.some((x) => 'location' in x && !e.locations.includes(x.location)),
+        'Keep locations with count history.',
+      )
+      // Reintroducing a dedicated location must not hide earlier counts from corrections.
+      check(
+        !separate || !s.events.some((x) => 'location' in x && s.products.get(x.product).hh !== (x.location === separate)),
+        'Hidey Hole products have already been counted elsewhere. Keep the current locations for this count.',
       )
       break
+    }
     case 'join':
       check(counting && !active, 'Start counting on an available device.')
       break
